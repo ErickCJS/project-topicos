@@ -26,3 +26,33 @@ Route::middleware([
         ->name('citizen.logout');
 
 });
+
+\Illuminate\Support\Facades\Route::middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:60,1,citizen-zones',
+])->group(function () {
+    \Illuminate\Support\Facades\Route::get(
+        '/zonas',
+        [\App\Http\Controllers\Api\Citizen\CitizenZoneController::class, 'index']
+    )->name('citizen.zones.index');
+
+    \Illuminate\Support\Facades\Route::get(
+        '/zona',
+        [\App\Http\Controllers\Api\Citizen\CitizenZoneController::class, 'current']
+    )->name('citizen.zones.current');
+
+    \Illuminate\Support\Facades\Route::post(
+        '/zonas/detectar',
+        [\App\Http\Controllers\Api\Citizen\CitizenZoneController::class, 'detect']
+    )->name('citizen.zones.detect');
+});
+
+\Illuminate\Support\Facades\Route::post(
+    '/zonas/confirmar',
+    [\App\Http\Controllers\Api\Citizen\CitizenZoneController::class, 'confirm']
+)->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:10,1,citizen-zone-confirm',
+])->name('citizen.zones.confirm');
