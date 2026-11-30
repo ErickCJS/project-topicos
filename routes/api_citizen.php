@@ -56,3 +56,19 @@ Route::middleware([
     \App\Http\Middleware\EnsureCitizen::class,
     'throttle:10,1,citizen-zone-confirm',
 ])->name('citizen.zones.confirm');
+
+\Illuminate\Support\Facades\Route::middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:60,1,citizen-programmings',
+])->group(function () {
+    \Illuminate\Support\Facades\Route::get(
+        '/programaciones',
+        [\App\Http\Controllers\Api\Citizen\CitizenProgrammingController::class, 'index']
+    )->name('citizen.programmings.index');
+
+    \Illuminate\Support\Facades\Route::get(
+        '/programaciones/hoy',
+        [\App\Http\Controllers\Api\Citizen\CitizenProgrammingController::class, 'today']
+    )->name('citizen.programmings.today');
+});
