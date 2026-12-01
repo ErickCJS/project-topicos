@@ -1416,4 +1416,413 @@ class CitizenProgrammingApiTest extends TestCase
 
         $this->assertDatabaseCount('citizen_ratings', 1);
     }
+
+    private const HISTORY = '/api/v1/ciudadano/historial';
+
+    private function prepareHistorySchema(): void
+    {
+        $this->prepareTrackingSchema();
+        $this->prepareRatingSchema();
+    }
+
+    private function historyProgramming(
+        array $attributes = []
+    ): int {
+        return $this->ratingProgramming(array_merge([
+            'driver_id' => 78,
+        ], $attributes));
+    }
+
+    private function historyPoint(
+        int $programmingId,
+        array $attributes = []
+    ): int {
+        return DB::table('programming_locations')
+            ->insertGetId(array_merge([
+                'programming_id' => $programmingId,
+                'employee_id' => 78,
+                'latitude' => -6.748,
+                'longitude' => -79.842,
+                'accuracy' => 8.5,
+                'recorded_at' => '2026-11-30 14:00:00',
+                'created_at' => '2026-11-30 14:00:00',
+                'updated_at' => '2026-11-30 14:00:00',
+            ], $attributes));
+    }
+
+    private function historyRating(
+        int $programmingId,
+        int $citizenId,
+        int $stars = 5
+    ): void {
+        DB::table('citizen_ratings')->insert([
+            'citizen_id' => $citizenId,
+            'programming_id' => $programmingId,
+            'stars' => $stars,
+            'comment' => 'Comentario de prueba',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    public function test_history_requires_authentication(): void
+    {
+        $this->prepareHistorySchema();
+
+        $id = $this->historyProgramming();
+
+        $this->getJson(self::HISTORY)
+            ->assertUnauthorized();
+
+        $this->getJson(self::HISTORY.'/'.$id)
+            ->assertUnauthorized();
+    }
+
+    public function test_history_requires_citizen_ability(): void
+    {
+        $this->prepareHistorySchema();
+
+        $this->authenticate(['other']);
+
+        $this->getJson(self::HISTORY)
+            ->assertForbidden();
+    }
+
+    public function test_history_requires_assigned_zone(): void
+    {
+        $this->prepareHistorySchema();
+
+        $this->citizen->forceFill([
+            'zone_id' => null,
+        ])->save();
+
+        $this->authenticate();
+
+        $this->getJson(self::HISTORY)
+            ->assertConflict()
+            ->assertJsonPath('code', 'zone_required');
+    }
+
+    public function test_history_only_returns_finished_services_in_zone(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $finished = $this->historyProgramming();
+
+        $this->historyProgramming([
+            'status' => 'Programado',
+            'started_at' => null,
+            'finished_at' => null,
+        ]);
+
+        $this->historyProgramming([
+            'status' => 'Iniciado',
+            'finished_at' => null,
+        ]);
+
+        $this->historyProgramming([
+            'zone_id' => 2,
+        ]);
+
+        $this->getJson(self::HISTORY)
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.id', $finished)
+            ->assertJsonPath('data.0.status', 'Finalizado');
+    }
+
+    public function test_history_orders_and_paginates_results(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $oldest = $this->historyProgramming([
+            'date' => '2026-11-27',
+        ]);
+
+        $latest = $this->historyProgramming([
+            'date' => '2026-11-30',
+        ]);
+
+        $this->getJson(self::HISTORY.'?per_page=1&page=1')
+            ->assertOk()
+            ->assertJsonPath('total', 2)
+            ->assertJsonPath('data.0.id', $latest)
+            ->assertJsonPath('pagination.has_more_pages', true);
+
+        $this->getJson(self::HISTORY.'?per_page=1&page=2')
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $oldest)
+            ->assertJsonPath('pagination.has_more_pages', false);
+    }
+
+    public function test_history_supports_month_and_date_filters(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $november = $this->historyProgramming([
+            'date' => '2026-11-30',
+        ]);
+
+        $this->historyProgramming([
+            'date' => '2026-10-30',
+        ]);
+
+        $this->getJson(self::HISTORY.'?month=2026-11')
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.id', $november);
+
+        $this->getJson(
+            self::HISTORY.'?from=2026-11-29&to=2026-11-30'
+        )->assertOk()
+            ->assertJsonPath('total', 1);
+    }
+
+    public function test_history_rejects_invalid_filters(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        foreach ([
+            '?month=2026-13',
+            '?from=2026-11-30',
+            '?from=2026-11-30&to=2026-11-01',
+            '?month=2026-11&from=2026-11-01&to=2026-11-30',
+            '?per_page=101',
+            '?zone_id=2',
+            '?citizen_id=999',
+            '?status=Programado',
+        ] as $query) {
+            $this->getJson(self::HISTORY.$query)
+                ->assertUnprocessable();
+        }
+    }
+
+    public function test_history_hides_cancelled_deleted_and_replaced_services(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $cancelled = $this->historyProgramming([
+            'status' => 'Anulado',
+        ]);
+
+        $deleted = $this->historyProgramming([
+            'deleted_at' => now(),
+        ]);
+
+        $parent = $this->historyProgramming();
+
+        $child = $this->historyProgramming([
+            'parent_programming_id' => $parent,
+        ]);
+
+        $this->getJson(self::HISTORY)
+            ->assertOk()
+            ->assertJsonPath('total', 1)
+            ->assertJsonPath('data.0.id', $child);
+
+        foreach ([$cancelled, $deleted, $parent] as $id) {
+            $this->getJson(self::HISTORY.'/'.$id)
+                ->assertNotFound();
+        }
+    }
+
+    public function test_history_detail_includes_team_route_and_rating(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $id = $this->historyProgramming();
+
+        $this->historyPoint($id);
+
+        $this->historyPoint($id, [
+            'latitude' => -6.747,
+            'recorded_at' => '2026-11-30 14:05:00',
+        ]);
+
+        $this->historyRating($id, $this->citizen->id);
+
+        $this->getJson(self::HISTORY.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.id', $id)
+            ->assertJsonPath('data.route_finished', true)
+            ->assertJsonPath(
+                'data.driver',
+                'Conductor de prueba'
+            )
+            ->assertJsonPath(
+                'data.helpers.0',
+                'Ayudante de prueba'
+            )
+            ->assertJsonPath('data.point_count', 2)
+            ->assertJsonPath('data.route_total', 2)
+            ->assertJsonPath('data.rating.stars', 5)
+            ->assertJsonPath('data.already_rated', true)
+            ->assertJsonPath('data.can_rate', false)
+            ->assertJsonPath(
+                'data.route.0.recorded_at',
+                '2026-11-30T09:00:00-05:00'
+            );
+    }
+
+    public function test_history_excludes_unrelated_and_invalid_route_points(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $id = $this->historyProgramming();
+
+        $valid = $this->historyPoint($id);
+
+        $this->historyPoint($id, [
+            'employee_id' => 79,
+        ]);
+
+        $this->historyPoint($id, [
+            'recorded_at' => '2026-11-30 12:59:59',
+        ]);
+
+        $this->historyPoint($id, [
+            'recorded_at' => '2026-11-30 16:00:01',
+        ]);
+
+        $this->historyPoint($id, [
+            'latitude' => 100,
+        ]);
+
+        $other = $this->historyProgramming();
+
+        $this->historyPoint($other);
+
+        $this->getJson(self::HISTORY.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.point_count', 1)
+            ->assertJsonPath('data.route.0.id', $valid);
+    }
+
+    public function test_history_route_supports_pagination(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $id = $this->historyProgramming();
+
+        for ($index = 0; $index < 501; $index++) {
+            $this->historyPoint($id);
+        }
+
+        $this->getJson(self::HISTORY.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.route_total', 501)
+            ->assertJsonPath('data.point_count', 500)
+            ->assertJsonPath(
+                'data.route_pagination.has_more_pages',
+                true
+            );
+
+        $this->getJson(self::HISTORY.'/'.$id.'?route_page=2')
+            ->assertOk()
+            ->assertJsonPath('data.point_count', 1)
+            ->assertJsonPath(
+                'data.route_pagination.has_more_pages',
+                false
+            );
+    }
+
+    public function test_history_only_exposes_own_rating(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $other = Citizen::create([
+            'dni' => '00000002',
+            'first_name' => 'Otro',
+            'last_name' => 'Ciudadano',
+            'email' => 'other@example.com',
+            'password' => 'Password123',
+        ]);
+
+        $other->forceFill(['zone_id' => 1])->save();
+
+        $id = $this->historyProgramming();
+
+        $this->historyRating($id, $other->id, 2);
+
+        $this->getJson(self::HISTORY)
+            ->assertOk()
+            ->assertJsonPath('data.0.rating_stars', null)
+            ->assertJsonPath('data.0.can_rate', true);
+
+        $this->getJson(self::HISTORY.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.rating', null)
+            ->assertJsonPath('data.already_rated', false);
+
+        $this->historyRating($id, $this->citizen->id, 5);
+
+        $this->getJson(self::HISTORY)
+            ->assertOk()
+            ->assertJsonPath('data.0.rating_stars', 5)
+            ->assertJsonPath('data.0.can_rate', false);
+    }
+
+    public function test_history_detail_cannot_access_other_zones_or_pending_services(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $other = $this->historyProgramming([
+            'zone_id' => 2,
+        ]);
+
+        $pending = $this->historyProgramming([
+            'status' => 'Programado',
+            'started_at' => null,
+            'finished_at' => null,
+        ]);
+
+        foreach ([$other, $pending, 999999] as $id) {
+            $this->getJson(self::HISTORY.'/'.$id)
+                ->assertNotFound();
+        }
+    }
+
+    public function test_history_supports_effective_finished_status(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $id = $this->historyProgramming([
+            'status' => 'Iniciado',
+        ]);
+
+        $this->getJson(self::HISTORY)
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $id)
+            ->assertJsonPath('data.0.status', 'Finalizado');
+    }
+
+    public function test_history_without_route_timestamps_returns_empty_route(): void
+    {
+        $this->prepareHistorySchema();
+        $this->authenticate();
+
+        $id = $this->historyProgramming([
+            'started_at' => null,
+            'finished_at' => null,
+        ]);
+
+        $this->historyPoint($id);
+
+        $this->getJson(self::HISTORY.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.route_total', 0)
+            ->assertJsonCount(0, 'data.route');
+    }
 }

@@ -108,3 +108,21 @@ Route::middleware([
     \App\Http\Middleware\EnsureCitizen::class,
     'throttle:10,1,citizen-rating-write',
 ])->name('citizen.ratings.store');
+
+\Illuminate\Support\Facades\Route::get(
+    '/historial',
+    [\App\Http\Controllers\Api\Citizen\CitizenHistoryController::class, 'index']
+)->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:60,1,citizen-history',
+])->name('citizen.history.index');
+
+\Illuminate\Support\Facades\Route::get(
+    '/historial/{programming}',
+    [\App\Http\Controllers\Api\Citizen\CitizenHistoryController::class, 'show']
+)->whereNumber('programming')->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:60,1,citizen-history',
+])->name('citizen.history.show');

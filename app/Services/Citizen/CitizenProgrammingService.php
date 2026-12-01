@@ -420,4 +420,210 @@ class CitizenProgrammingService
 
         return $this->serialize($programming, $zone);
     }
+
+    private const HISTORY_ROUTE_PAGE_SIZE = 500;
+
+    private function historyQuery(Zone $zone)
+    {
+        return $this->visibleQuery($zone)
+            ->where(function ($query) {
+                $query->whereNotNull('programmings.finished_at')
+                    ->orWhere(
+                        'programmings.status',
+                        Programming::STATUS_FINISHED
+                    );
+            });
+    }
+
+    public function historyList(
+        Zone $zone,
+        int $citizenId,
+        ?string $from,
+        ?string $to,
+        int $perPage,
+        int $page
+    ): array {
+        $query = $this->historyQuery($zone);
+
+        if ($from !== null && $to !== null) {
+            $query->whereBetween('programmings.date', [
+                $from,
+                $to,
+            ]);
+        }
+
+        $paginator = $query
+            ->reorder('programmings.date', 'desc')
+            ->orderByDesc('programmings.id')
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $ratings = \App\Models\CitizenRating::query()
+            ->where('citizen_id', $citizenId)
+            ->whereIn(
+                'programming_id',
+                $paginator->getCollection()->pluck('id')
+            )
+            ->get()
+            ->keyBy('programming_id');
+
+        $items = $paginator->getCollection()
+            ->map(function ($programming) use ($zone, $ratings) {
+                $summary = $this->serialize($programming, $zone);
+
+                $rating = $ratings->get($programming->id);
+
+                return array_merge($summary, [
+                    'already_rated' => $rating !== null,
+                    'can_rate' => $rating === null,
+                    'rating_stars' => $rating === null
+                        ? null
+                        : (int) $rating->stars,
+                ]);
+            })
+            ->values()
+            ->all();
+
+        return [
+            'zone' => [
+                'id' => (int) $zone->id,
+                'name' => $zone->name,
+            ],
+            'filters' => [
+                'from' => $from,
+                'to' => $to,
+            ],
+            'total' => $paginator->total(),
+            'data' => $items,
+            'pagination' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'has_more_pages' => $paginator->hasMorePages(),
+            ],
+        ];
+    }
+
+    public function historyDetail(
+        Zone $zone,
+        int $citizenId,
+        int $programmingId,
+        int $routePage = 1
+    ): ?array {
+        $programming = $this->historyQuery($zone)
+            ->whereKey($programmingId)
+            ->first();
+
+        if ($programming === null) {
+            return null;
+        }
+
+        $detail = $this->detail($zone, $programmingId);
+
+        if ($detail === null || !$detail['route_finished']) {
+            return null;
+        }
+
+        $rating = \App\Models\CitizenRating::query()
+            ->where('citizen_id', $citizenId)
+            ->where('programming_id', $programmingId)
+            ->first();
+
+        $route = [];
+        $routeTotal = 0;
+        $routeLastPage = 1;
+        $hasMoreRoutePoints = false;
+
+        $hasRouteBounds =
+            $programming->started_at !== null &&
+            $programming->finished_at !== null &&
+            $programming->finished_at->gte(
+                $programming->started_at
+            );
+
+        if ($hasRouteBounds) {
+            $startedUtc = $programming->started_at
+                ->copy()
+                ->timezone('UTC')
+                ->toDateTimeString();
+
+            $finishedUtc = $programming->finished_at
+                ->copy()
+                ->timezone('UTC')
+                ->toDateTimeString();
+
+            $locations = DB::table('programming_locations')
+                ->where('programming_id', $programming->id)
+                ->where('employee_id', $programming->driver_id)
+                ->whereBetween('latitude', [-90, 90])
+                ->whereBetween('longitude', [-180, 180])
+                ->whereBetween('recorded_at', [
+                    $startedUtc,
+                    $finishedUtc,
+                ])
+                ->orderBy('id')
+                ->paginate(
+                    self::HISTORY_ROUTE_PAGE_SIZE,
+                    [
+                        'id',
+                        'latitude',
+                        'longitude',
+                        'accuracy',
+                        'recorded_at',
+                    ],
+                    'route_page',
+                    $routePage
+                );
+
+            $route = $locations->getCollection()
+                ->map(function ($location) {
+                    return [
+                        'id' => (int) $location->id,
+                        'latitude' => (float) $location->latitude,
+                        'longitude' => (float) $location->longitude,
+                        'accuracy' => $location->accuracy === null
+                            ? null
+                            : (float) $location->accuracy,
+                        'recorded_at' =>
+                            \Carbon\CarbonImmutable::parse(
+                                $location->recorded_at,
+                                'UTC'
+                            )
+                            ->timezone('America/Lima')
+                            ->toIso8601String(),
+                    ];
+                })
+                ->values()
+                ->all();
+
+            $routeTotal = $locations->total();
+            $routeLastPage = $locations->lastPage();
+            $hasMoreRoutePoints = $locations->hasMorePages();
+        }
+
+        $ratingData = $rating === null ? null : [
+            'id' => (int) $rating->id,
+            'stars' => (int) $rating->stars,
+            'comment' => $rating->comment,
+            'created_at' => $rating->created_at
+                ?->timezone('America/Lima')
+                ->toIso8601String(),
+        ];
+
+        return array_merge($detail, [
+            'already_rated' => $rating !== null,
+            'can_rate' => $rating === null,
+            'rating' => $ratingData,
+            'route' => $route,
+            'point_count' => count($route),
+            'route_total' => $routeTotal,
+            'route_pagination' => [
+                'current_page' => $routePage,
+                'last_page' => $routeLastPage,
+                'per_page' => self::HISTORY_ROUTE_PAGE_SIZE,
+                'total' => $routeTotal,
+                'has_more_pages' => $hasMoreRoutePoints,
+            ],
+        ]);
+    }
 }
