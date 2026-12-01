@@ -72,3 +72,12 @@ Route::middleware([
         [\App\Http\Controllers\Api\Citizen\CitizenProgrammingController::class, 'today']
     )->name('citizen.programmings.today');
 });
+
+\Illuminate\Support\Facades\Route::get(
+    '/programaciones/{programming}',
+    [\App\Http\Controllers\Api\Citizen\CitizenProgrammingController::class, 'show']
+)->whereNumber('programming')->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:60,1,citizen-programmings',
+])->name('citizen.programmings.show');

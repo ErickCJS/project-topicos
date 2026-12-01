@@ -412,4 +412,240 @@ class CitizenProgrammingApiTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['status', 'per_page']);
     }
+
+    public function test_detail_requires_authentication(): void
+    {
+        $id = $this->programming();
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertUnauthorized();
+    }
+
+    public function test_detail_requires_citizen_ability(): void
+    {
+        $this->authenticate(['other']);
+
+        $id = $this->programming();
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertForbidden();
+    }
+
+    public function test_detail_returns_complete_snapshot_information(): void
+    {
+        $this->authenticate();
+
+        $id = $this->programming();
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('timezone', 'America/Lima')
+            ->assertJsonPath('data.id', $id)
+            ->assertJsonPath('data.zone_id', 1)
+            ->assertJsonPath('data.date', '2026-11-30')
+            ->assertJsonPath('data.driver', 'Conductor de prueba')
+            ->assertJsonPath('data.helpers.0', 'Ayudante de prueba')
+            ->assertJsonPath('data.vehicle', 'Camion original')
+            ->assertJsonPath('data.plate', 'ABC-123')
+            ->assertJsonPath('data.shift', 'Manana original')
+            ->assertJsonPath('data.hours', '06:00 - 12:00')
+            ->assertJsonMissingPath('data.snapshot')
+            ->assertJsonMissingPath('data.notes')
+            ->assertJsonMissingPath('data.dni');
+    }
+
+    public function test_detail_cannot_access_another_zone(): void
+    {
+        $this->authenticate();
+
+        $id = $this->programming(['zone_id' => 2]);
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertNotFound()
+            ->assertJsonPath('code', 'programming_not_found')
+            ->assertJsonMissingPath('data');
+    }
+
+    public function test_detail_returns_not_found_for_unknown_id(): void
+    {
+        $this->authenticate();
+
+        $this->getJson(self::BASE.'/999999')
+            ->assertNotFound()
+            ->assertJsonPath('code', 'programming_not_found');
+    }
+
+    public function test_detail_requires_assigned_zone(): void
+    {
+        $this->citizen->forceFill([
+            'zone_id' => null,
+        ])->save();
+
+        $this->authenticate();
+
+        $id = $this->programming();
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertConflict()
+            ->assertJsonPath('code', 'zone_required');
+    }
+
+    public function test_detail_hides_cancelled_and_deleted_programmings(): void
+    {
+        $this->authenticate();
+
+        $cancelled = $this->programming([
+            'status' => 'Anulado',
+        ]);
+
+        $deleted = $this->programming([
+            'deleted_at' => now(),
+        ]);
+
+        $this->getJson(self::BASE.'/'.$cancelled)
+            ->assertNotFound();
+
+        $this->getJson(self::BASE.'/'.$deleted)
+            ->assertNotFound();
+    }
+
+    public function test_detail_hides_replaced_programming(): void
+    {
+        $this->authenticate();
+
+        $parent = $this->programming([
+            'status' => 'Reprogramado',
+        ]);
+
+        $child = $this->programming([
+            'parent_programming_id' => $parent,
+            'date' => '2026-12-05',
+            'status' => 'Reprogramado',
+        ]);
+
+        $this->getJson(self::BASE.'/'.$parent)
+            ->assertNotFound();
+
+        $this->getJson(self::BASE.'/'.$child)
+            ->assertOk()
+            ->assertJsonPath('data.id', $child);
+    }
+
+    public function test_detail_returns_zone_perimeter(): void
+    {
+        $this->authenticate();
+
+        $perimeter = [
+            'type' => 'Polygon',
+            'coordinates' => [[
+                [-79.85, -6.75],
+                [-79.835, -6.75],
+                [-79.835, -6.745],
+                [-79.85, -6.745],
+                [-79.85, -6.75],
+            ]],
+        ];
+
+        DB::table('zones')
+            ->where('id', 1)
+            ->update([
+                'perimeter' => json_encode($perimeter),
+            ]);
+
+        $id = $this->programming();
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.perimeter.type', 'Polygon')
+            ->assertJsonPath(
+                'data.perimeter.coordinates.0.0.0',
+                -79.85
+            )
+            ->assertJsonPath(
+                'data.perimeter.coordinates.0.0.1',
+                -6.75
+            );
+    }
+
+    public function test_detail_returns_effective_route_status(): void
+    {
+        $this->authenticate();
+
+        $id = $this->programming([
+            'status' => 'Programado',
+            'started_at' => '2026-11-30 07:00:00',
+            'finished_at' => '2026-11-30 10:00:00',
+        ]);
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'Finalizado')
+            ->assertJsonPath('data.route_started', true)
+            ->assertJsonPath('data.route_finished', true)
+            ->assertJsonPath(
+                'data.started_at',
+                '2026-11-30T07:00:00-05:00'
+            )
+            ->assertJsonPath(
+                'data.finished_at',
+                '2026-11-30T10:00:00-05:00'
+            );
+    }
+
+    public function test_detail_can_use_related_employee_names(): void
+    {
+        Schema::create('employees', function (Blueprint $table) {
+            $table->id();
+            $table->string('first_name');
+            $table->string('last_name');
+        });
+
+        Schema::create('programming_employees', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('programming_id');
+            $table->unsignedBigInteger('employee_id');
+        });
+
+        Schema::table('programmings', function (Blueprint $table) {
+            $table->unsignedBigInteger('driver_id')->nullable();
+        });
+
+        DB::table('employees')->insert([
+            [
+                'id' => 1,
+                'first_name' => 'Juan',
+                'last_name' => 'Prueba',
+            ],
+            [
+                'id' => 2,
+                'first_name' => 'Pedro',
+                'last_name' => 'Prueba',
+            ],
+        ]);
+
+        $id = $this->programming([
+            'driver_id' => 1,
+            'snapshot' => '{}',
+        ]);
+
+        DB::table('programming_employees')->insert([
+            [
+                'programming_id' => $id,
+                'employee_id' => 1,
+            ],
+            [
+                'programming_id' => $id,
+                'employee_id' => 2,
+            ],
+        ]);
+
+        $this->authenticate();
+
+        $this->getJson(self::BASE.'/'.$id)
+            ->assertOk()
+            ->assertJsonPath('data.driver', 'Juan Prueba')
+            ->assertJsonCount(1, 'data.helpers')
+            ->assertJsonPath('data.helpers.0', 'Pedro Prueba');
+    }
 }

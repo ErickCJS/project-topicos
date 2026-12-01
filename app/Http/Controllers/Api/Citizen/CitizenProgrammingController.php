@@ -134,4 +134,50 @@ class CitizenProgrammingController extends Controller
             ],
         ]);
     }
+
+    public function show(
+        \Illuminate\Http\Request $request,
+        string $programming
+    ): JsonResponse {
+        $citizen = $request->user();
+
+        $zone = $citizen->zone()->first([
+            'id',
+            'name',
+            'perimeter',
+        ]);
+
+        if ($zone === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Debes confirmar tu zona antes de consultar las programaciones.',
+                'code' => 'zone_required',
+            ], 409);
+        }
+
+        $id = filter_var(
+            $programming,
+            FILTER_VALIDATE_INT,
+            ['options' => ['min_range' => 1]]
+        );
+
+        $detail = $id === false
+            ? null
+            : $this->programmings->detail($zone, $id);
+
+        if ($detail === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'No se encontró la programación solicitada.',
+                'code' => 'programming_not_found',
+            ], 404);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Detalle de programación obtenido correctamente.',
+            'timezone' => self::TIMEZONE,
+            'data' => $detail,
+        ]);
+    }
 }

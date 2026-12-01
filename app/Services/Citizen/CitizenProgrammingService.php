@@ -5,48 +5,43 @@ namespace App\Services\Citizen;
 use App\Models\admin\Programming;
 use App\Models\admin\Zone;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 
 class CitizenProgrammingService
 {
-    public function paginate(
-        Zone $zone,
-        string $from,
-        string $to,
-        ?string $status,
-        int $perPage,
-        int $page
-    ): LengthAwarePaginator {
-        $statusExpression = '
-            CASE
-                WHEN programmings.finished_at IS NOT NULL
-                    OR programmings.status = ?
-                    THEN ?
-                WHEN programmings.started_at IS NOT NULL
-                    OR programmings.status = ?
-                    THEN ?
-                ELSE programmings.status
-            END
-        ';
+    private const STATUS_EXPRESSION = '
+        CASE
+            WHEN programmings.finished_at IS NOT NULL
+                OR programmings.status = ?
+                THEN ?
+            WHEN programmings.started_at IS NOT NULL
+                OR programmings.status = ?
+                THEN ?
+            ELSE programmings.status
+        END
+    ';
 
-        $bindings = [
-            Programming::STATUS_FINISHED,
-            Programming::STATUS_FINISHED,
-            Programming::STATUS_STARTED,
-            Programming::STATUS_STARTED,
-        ];
+    private const STATUS_BINDINGS = [
+        Programming::STATUS_FINISHED,
+        Programming::STATUS_FINISHED,
+        Programming::STATUS_STARTED,
+        Programming::STATUS_STARTED,
+    ];
 
-        $query = Programming::query()
+    private function visibleQuery(Zone $zone): Builder
+    {
+        return Programming::query()
             ->select('programmings.*')
             ->selectRaw(
-                $statusExpression.' AS effective_status',
-                $bindings
+                self::STATUS_EXPRESSION.' AS effective_status',
+                self::STATUS_BINDINGS
             )
             ->with([
                 'shift:id,name,start_time,end_time',
                 'vehicle:id,name,plate',
             ])
             ->where('programmings.zone_id', $zone->id)
-            ->whereBetween('programmings.date', [$from, $to])
             ->whereIn('programmings.status', [
                 Programming::STATUS_PROGRAMMED,
                 Programming::STATUS_RESCHEDULED,
@@ -63,22 +58,145 @@ class CitizenProgrammingService
                     )
                     ->whereNull('replacement.deleted_at');
             });
+    }
+
+    public function paginate(
+        Zone $zone,
+        string $from,
+        string $to,
+        ?string $status,
+        int $perPage,
+        int $page
+    ): LengthAwarePaginator {
+        $query = $this->visibleQuery($zone)
+            ->whereBetween(
+                'programmings.date',
+                [$from, $to]
+            );
 
         if ($status !== null) {
             $query->whereRaw(
-                '('.$statusExpression.') = ?',
-                [...$bindings, $status]
+                '('.self::STATUS_EXPRESSION.') = ?',
+                [...self::STATUS_BINDINGS, $status]
             );
         }
 
-        $paginator = $query
+        return $query
             ->orderBy('programmings.date')
             ->orderBy('programmings.id')
-            ->paginate($perPage, ['*'], 'page', $page);
+            ->paginate($perPage, ['*'], 'page', $page)
+            ->through(
+                fn (Programming $programming) =>
+                    $this->serialize($programming, $zone)
+            );
+    }
 
-        return $paginator->through(
-            fn (Programming $programming) =>
-                $this->serialize($programming, $zone)
+    public function detail(
+        Zone $zone,
+        int $programmingId
+    ): ?array {
+        $programming = $this->visibleQuery($zone)
+            ->whereKey($programmingId)
+            ->first();
+
+        if ($programming === null) {
+            return null;
+        }
+
+        $snapshot = $programming->snapshot ?? [];
+
+        $driver = $this->text($snapshot['driver'] ?? null);
+
+        if ($driver === null && $programming->driver_id !== null) {
+            $employee = DB::table('employees')
+                ->where('id', $programming->driver_id)
+                ->first(['first_name', 'last_name']);
+
+            if ($employee !== null) {
+                $driver = $this->employeeName($employee);
+            }
+        }
+
+        $helpers = $this->snapshotHelpers(
+            $snapshot['helpers'] ?? null
+        );
+
+        if ($helpers === null) {
+            $helpers = $this->relatedHelpers($programming);
+        }
+
+        return [
+            ...$this->serialize($programming, $zone),
+            'driver' => $driver,
+            'helpers' => $helpers,
+            'perimeter' => $zone->perimeter,
+        ];
+    }
+
+    private function snapshotHelpers(mixed $value): ?array
+    {
+        if (!is_array($value)) {
+            return null;
+        }
+
+        $helpers = [];
+
+        foreach ($value as $name) {
+            $text = $this->text($name);
+
+            if ($text === null) {
+                return null;
+            }
+
+            $helpers[] = $text;
+        }
+
+        return $helpers;
+    }
+
+    private function relatedHelpers(
+        Programming $programming
+    ): array {
+        return DB::table('programming_employees as assigned')
+            ->join(
+                'employees as employee',
+                'employee.id',
+                '=',
+                'assigned.employee_id'
+            )
+            ->where(
+                'assigned.programming_id',
+                $programming->id
+            )
+            ->when(
+                $programming->driver_id !== null,
+                fn ($query) => $query->where(
+                    'employee.id',
+                    '!=',
+                    $programming->driver_id
+                )
+            )
+            ->select([
+                'employee.id',
+                'employee.first_name',
+                'employee.last_name',
+            ])
+            ->distinct()
+            ->orderBy('employee.id')
+            ->get()
+            ->map(fn ($employee) => $this->employeeName($employee))
+            ->filter(fn ($name) => $name !== null)
+            ->values()
+            ->all();
+    }
+
+    private function employeeName(object $employee): ?string
+    {
+        return $this->text(
+            trim(
+                ($employee->first_name ?? '').' '.
+                ($employee->last_name ?? '')
+            )
         );
     }
 
