@@ -404,4 +404,20 @@ class CitizenProgrammingService
             'route_truncated' => $truncated,
         ];
     }
+
+    public function ratingTarget(
+        Zone $zone,
+        int $programmingId
+    ): ?array {
+        $programming = $this->visibleQuery($zone)
+            ->whereKey($programmingId)
+            ->lockForUpdate()
+            ->first();
+
+        if ($programming === null) {
+            return null;
+        }
+
+        return $this->serialize($programming, $zone);
+    }
 }

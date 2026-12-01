@@ -51,4 +51,9 @@ class Citizen extends Authenticatable
         return $this->hasOne(CitizenZoneAssignment::class)
             ->whereNull('ended_at');
     }
+
+    public function ratings(): HasMany
+    {
+        return $this->hasMany(CitizenRating::class);
+    }
 }

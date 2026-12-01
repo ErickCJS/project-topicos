@@ -90,3 +90,21 @@ Route::middleware([
     \App\Http\Middleware\EnsureCitizen::class,
     'throttle:10,1,citizen-tracking',
 ])->name('citizen.tracking.show');
+
+\Illuminate\Support\Facades\Route::get(
+    '/programaciones/{programming}/calificacion',
+    [\App\Http\Controllers\Api\Citizen\CitizenRatingController::class, 'show']
+)->whereNumber('programming')->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:60,1,citizen-rating-read',
+])->name('citizen.ratings.show');
+
+\Illuminate\Support\Facades\Route::post(
+    '/programaciones/{programming}/calificacion',
+    [\App\Http\Controllers\Api\Citizen\CitizenRatingController::class, 'store']
+)->whereNumber('programming')->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:10,1,citizen-rating-write',
+])->name('citizen.ratings.store');

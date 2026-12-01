@@ -1025,4 +1025,395 @@ class CitizenProgrammingApiTest extends TestCase
         $this->getJson($this->trackingUrl($id))
             ->assertStatus(429);
     }
+
+    private function prepareRatingSchema(): void
+    {
+        $migration = require database_path(
+            'migrations/2026_11_20_120000_create_citizen_ratings_table.php'
+        );
+
+        $migration->up();
+    }
+
+    private function ratingProgramming(
+        array $attributes = []
+    ): int {
+        return $this->programming(array_merge([
+            'status' => 'Finalizado',
+            'started_at' => '2026-11-30 08:00:00',
+            'finished_at' => '2026-11-30 11:00:00',
+        ], $attributes));
+    }
+
+    private function ratingUrl(int $id): string
+    {
+        return self::BASE.'/'.$id.'/calificacion';
+    }
+
+    public function test_rating_requires_authentication(): void
+    {
+        $this->prepareRatingSchema();
+
+        $id = $this->ratingProgramming();
+
+        $this->getJson($this->ratingUrl($id))
+            ->assertUnauthorized();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+        ])->assertUnauthorized();
+    }
+
+    public function test_rating_requires_citizen_ability(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate(['other']);
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+        ])->assertForbidden();
+    }
+
+    public function test_rating_requires_assigned_zone(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->citizen->forceFill([
+            'zone_id' => null,
+        ])->save();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+        ])->assertConflict()
+            ->assertJsonPath('code', 'zone_required');
+    }
+
+    public function test_rating_cannot_access_another_zone(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming([
+            'zone_id' => 2,
+        ]);
+
+        $this->getJson($this->ratingUrl($id))
+            ->assertNotFound();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+        ])->assertNotFound();
+
+        $this->assertDatabaseCount('citizen_ratings', 0);
+    }
+
+    public function test_finished_service_is_available_for_rating(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->getJson($this->ratingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.programming_id', $id)
+            ->assertJsonPath('data.zone_id', 1)
+            ->assertJsonPath('data.status', 'Finalizado')
+            ->assertJsonPath('data.can_rate', true)
+            ->assertJsonPath('data.already_rated', false)
+            ->assertJsonPath('data.rating', null);
+    }
+
+    public function test_citizen_can_rate_finished_service(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+            'comment' => 'Excelente servicio.',
+        ])->assertCreated()
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.can_rate', false)
+            ->assertJsonPath('data.already_rated', true)
+            ->assertJsonPath('data.rating.stars', 5)
+            ->assertJsonPath(
+                'data.rating.comment',
+                'Excelente servicio.'
+            );
+
+        $this->assertDatabaseHas('citizen_ratings', [
+            'citizen_id' => $this->citizen->id,
+            'programming_id' => $id,
+            'stars' => 5,
+            'comment' => 'Excelente servicio.',
+        ]);
+    }
+
+    public function test_rating_comment_is_optional(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 4,
+        ])->assertCreated()
+            ->assertJsonPath('data.rating.comment', null);
+
+        $this->assertDatabaseHas('citizen_ratings', [
+            'programming_id' => $id,
+            'stars' => 4,
+            'comment' => null,
+        ]);
+    }
+
+    public function test_rating_accepts_comment_of_500_characters(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $comment = str_repeat('a', 500);
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 3,
+            'comment' => $comment,
+        ])->assertCreated()
+            ->assertJsonPath('data.rating.comment', $comment);
+    }
+
+    public function test_rating_rejects_invalid_stars_and_comment(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        foreach ([0, 6, -1, 2.5, 'invalid'] as $stars) {
+            $this->postJson($this->ratingUrl($id), [
+                'stars' => $stars,
+            ])->assertUnprocessable()
+                ->assertJsonValidationErrors('stars');
+        }
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+            'comment' => str_repeat('a', 501),
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('comment');
+
+        $this->postJson($this->ratingUrl($id), [
+            'comment' => 'Sin estrellas',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('stars');
+
+        $this->assertDatabaseCount('citizen_ratings', 0);
+    }
+
+    public function test_unfinished_services_cannot_be_rated(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        foreach (['Programado', 'Reprogramado', 'Iniciado'] as $status) {
+            $id = $this->ratingProgramming([
+                'status' => $status,
+                'started_at' => $status === 'Iniciado'
+                    ? '2026-11-30 08:00:00'
+                    : null,
+                'finished_at' => null,
+            ]);
+
+            $this->getJson($this->ratingUrl($id))
+                ->assertOk()
+                ->assertJsonPath('data.can_rate', false);
+
+            $this->postJson($this->ratingUrl($id), [
+                'stars' => 5,
+            ])->assertConflict()
+                ->assertJsonPath(
+                    'code',
+                    'programming_not_finished'
+                );
+        }
+
+        $this->assertDatabaseCount('citizen_ratings', 0);
+    }
+
+    public function test_duplicate_rating_cannot_change_original(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+            'comment' => 'Comentario original',
+        ])->assertCreated();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 1,
+            'comment' => 'Comentario modificado',
+        ])->assertConflict()
+            ->assertJsonPath(
+                'code',
+                'rating_already_exists'
+            );
+
+        $this->assertDatabaseCount('citizen_ratings', 1);
+
+        $this->assertDatabaseHas('citizen_ratings', [
+            'programming_id' => $id,
+            'stars' => 5,
+            'comment' => 'Comentario original',
+        ]);
+
+        $this->getJson($this->ratingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.already_rated', true)
+            ->assertJsonPath('data.can_rate', false)
+            ->assertJsonPath('data.rating.stars', 5);
+    }
+
+    public function test_rating_is_private_to_each_citizen(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $otherCitizen = Citizen::create([
+            'dni' => '00000002',
+            'first_name' => 'Otro',
+            'last_name' => 'Ciudadano',
+            'email' => 'other@example.com',
+            'password' => 'Password123',
+        ]);
+
+        $otherCitizen->forceFill([
+            'zone_id' => 1,
+        ])->save();
+
+        $id = $this->ratingProgramming();
+
+        DB::table('citizen_ratings')->insert([
+            'citizen_id' => $otherCitizen->id,
+            'programming_id' => $id,
+            'stars' => 1,
+            'comment' => 'Comentario privado',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->getJson($this->ratingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.rating', null)
+            ->assertJsonPath('data.can_rate', true);
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 4,
+        ])->assertCreated()
+            ->assertJsonPath('data.rating.stars', 4);
+
+        $this->assertDatabaseCount('citizen_ratings', 2);
+    }
+
+    public function test_rating_does_not_accept_client_ownership(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+            'citizen_id' => 999,
+            'programming_id' => 999,
+            'zone_id' => 2,
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'citizen_id',
+                'programming_id',
+                'zone_id',
+            ]);
+
+        $this->assertDatabaseCount('citizen_ratings', 0);
+    }
+
+    public function test_hidden_programmings_cannot_be_rated(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $cancelled = $this->ratingProgramming([
+            'status' => 'Anulado',
+        ]);
+
+        $deleted = $this->ratingProgramming([
+            'deleted_at' => now(),
+        ]);
+
+        $parent = $this->ratingProgramming();
+
+        $this->ratingProgramming([
+            'parent_programming_id' => $parent,
+        ]);
+
+        foreach ([$cancelled, $deleted, $parent, 999999] as $id) {
+            $this->postJson($this->ratingUrl($id), [
+                'stars' => 5,
+            ])->assertNotFound();
+        }
+
+        $this->assertDatabaseCount('citizen_ratings', 0);
+    }
+
+    public function test_rating_cannot_be_updated_or_deleted(): void
+    {
+        $this->prepareRatingSchema();
+
+        $this->authenticate();
+
+        $id = $this->ratingProgramming();
+
+        $this->postJson($this->ratingUrl($id), [
+            'stars' => 5,
+        ])->assertCreated();
+
+        $this->patchJson($this->ratingUrl($id), [
+            'stars' => 1,
+        ])->assertStatus(405);
+
+        $this->deleteJson($this->ratingUrl($id))
+            ->assertStatus(405);
+
+        $this->assertDatabaseHas('citizen_ratings', [
+            'programming_id' => $id,
+            'stars' => 5,
+        ]);
+
+        $this->assertDatabaseCount('citizen_ratings', 1);
+    }
 }
