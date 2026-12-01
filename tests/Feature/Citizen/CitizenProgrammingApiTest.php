@@ -648,4 +648,381 @@ class CitizenProgrammingApiTest extends TestCase
             ->assertJsonCount(1, 'data.helpers')
             ->assertJsonPath('data.helpers.0', 'Pedro Prueba');
     }
+
+    private function prepareTrackingSchema(): void
+    {
+        Schema::table('programmings', function (Blueprint $table) {
+            $table->unsignedBigInteger('driver_id')->nullable();
+        });
+
+        Schema::create('programming_locations', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('programming_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->decimal('latitude', 10, 7);
+            $table->decimal('longitude', 10, 7);
+            $table->decimal('accuracy', 8, 2)->nullable();
+            $table->timestamp('recorded_at');
+            $table->timestamps();
+            $table->index(['programming_id', 'id']);
+        });
+    }
+
+    private function trackingProgramming(
+        array $attributes = []
+    ): int {
+        return $this->programming(array_merge([
+            'driver_id' => 78,
+            'status' => 'Iniciado',
+            'started_at' => '2026-11-30 11:00:00',
+        ], $attributes));
+    }
+
+    private function trackingPoint(
+        int $programmingId,
+        array $attributes = []
+    ): int {
+        return DB::table('programming_locations')->insertGetId(
+            array_merge([
+                'programming_id' => $programmingId,
+                'employee_id' => 78,
+                'latitude' => -6.745,
+                'longitude' => -79.842,
+                'accuracy' => 8.50,
+                'recorded_at' => '2026-11-30 16:59:45',
+            ], $attributes)
+        );
+    }
+
+    private function trackingUrl(int $id): string
+    {
+        return self::BASE.'/'.$id.'/seguimiento';
+    }
+
+    public function test_tracking_requires_authentication(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $id = $this->trackingProgramming();
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertUnauthorized();
+    }
+
+    public function test_tracking_requires_citizen_ability(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate(['other']);
+
+        $id = $this->trackingProgramming();
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertForbidden();
+    }
+
+    public function test_tracking_requires_assigned_zone(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->citizen->forceFill([
+            'zone_id' => null,
+        ])->save();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertConflict()
+            ->assertJsonPath('code', 'zone_required');
+    }
+
+    public function test_tracking_does_not_expose_other_zones(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming([
+            'zone_id' => 2,
+        ]);
+
+        $this->trackingPoint($id);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertNotFound()
+            ->assertJsonPath('code', 'programming_not_found')
+            ->assertJsonMissingPath('data');
+    }
+
+    public function test_tracking_hides_invalid_programmings(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $cancelled = $this->trackingProgramming([
+            'status' => 'Anulado',
+        ]);
+
+        $deleted = $this->trackingProgramming([
+            'deleted_at' => now(),
+        ]);
+
+        $parent = $this->trackingProgramming([
+            'status' => 'Reprogramado',
+            'started_at' => null,
+        ]);
+
+        $this->trackingProgramming([
+            'parent_programming_id' => $parent,
+            'date' => '2026-12-01',
+        ]);
+
+        foreach ([$cancelled, $deleted, $parent, 999999] as $id) {
+            $this->getJson($this->trackingUrl($id))
+                ->assertNotFound()
+                ->assertJsonMissingPath('data');
+        }
+    }
+
+    public function test_pending_tracking_hides_location_data(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming([
+            'status' => 'Programado',
+            'started_at' => null,
+        ]);
+
+        $this->trackingPoint($id);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.tracking_state', 'pending')
+            ->assertJsonPath('data.is_active', false)
+            ->assertJsonPath('data.has_location', false)
+            ->assertJsonPath('data.latest_location', null)
+            ->assertJsonCount(0, 'data.route');
+    }
+
+    public function test_active_tracking_waits_for_first_location(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath(
+                'data.tracking_state',
+                'waiting_location'
+            )
+            ->assertJsonPath('data.is_active', true)
+            ->assertJsonPath('data.has_location', false)
+            ->assertJsonPath('data.is_stale', false)
+            ->assertJsonPath('data.location_age_seconds', null)
+            ->assertJsonPath('data.latest_location', null)
+            ->assertJsonCount(0, 'data.route');
+    }
+
+    public function test_tracking_returns_recent_location_and_route(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $first = $this->trackingPoint($id, [
+            'recorded_at' => '2026-11-30 16:59:00',
+        ]);
+
+        $last = $this->trackingPoint($id, [
+            'latitude' => -6.744,
+            'longitude' => -79.841,
+        ]);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('timezone', 'America/Lima')
+            ->assertJsonPath('data.programming_id', $id)
+            ->assertJsonPath('data.zone_id', 1)
+            ->assertJsonPath('data.tracking_state', 'live')
+            ->assertJsonPath('data.is_active', true)
+            ->assertJsonPath('data.has_location', true)
+            ->assertJsonPath('data.is_stale', false)
+            ->assertJsonPath('data.location_age_seconds', 15)
+            ->assertJsonPath('data.poll_interval_seconds', 15)
+            ->assertJsonPath('data.stale_after_seconds', 120)
+            ->assertJsonPath('data.latest_location.id', $last)
+            ->assertJsonPath('data.latest_location.latitude', -6.744)
+            ->assertJsonPath('data.latest_location.longitude', -79.841)
+            ->assertJsonPath(
+                'data.latest_location.recorded_at',
+                '2026-11-30T11:59:45-05:00'
+            )
+            ->assertJsonPath('data.route.0.id', $first)
+            ->assertJsonPath('data.route.1.id', $last)
+            ->assertJsonPath('data.point_count', 2)
+            ->assertJsonPath('data.route_truncated', false)
+            ->assertJsonMissingPath('data.latest_location.employee_id')
+            ->assertJsonMissingPath('data.driver_id')
+            ->assertHeader('Cache-Control', 'no-store, private');
+    }
+
+    public function test_tracking_detects_stale_location(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $this->trackingPoint($id, [
+            'recorded_at' => '2026-11-30 16:57:59',
+        ]);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.tracking_state', 'stale')
+            ->assertJsonPath('data.is_active', true)
+            ->assertJsonPath('data.has_location', true)
+            ->assertJsonPath('data.is_stale', true)
+            ->assertJsonPath('data.location_age_seconds', 121);
+    }
+
+    public function test_location_at_120_seconds_is_not_stale(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $this->trackingPoint($id, [
+            'recorded_at' => '2026-11-30 16:58:00',
+        ]);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.location_age_seconds', 120)
+            ->assertJsonPath('data.is_stale', false)
+            ->assertJsonPath('data.tracking_state', 'live');
+    }
+
+    public function test_tracking_excludes_other_drivers_and_services(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $other = $this->trackingProgramming();
+
+        $valid = $this->trackingPoint($id);
+
+        $this->trackingPoint($id, [
+            'employee_id' => 99,
+        ]);
+
+        $this->trackingPoint($other);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.latest_location.id', $valid)
+            ->assertJsonCount(1, 'data.route');
+    }
+
+    public function test_tracking_excludes_invalid_location_times(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        $valid = $this->trackingPoint($id);
+
+        $this->trackingPoint($id, [
+            'recorded_at' => '2026-11-30 15:59:59',
+        ]);
+
+        $this->trackingPoint($id, [
+            'recorded_at' => '2026-11-30 17:01:00',
+        ]);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.latest_location.id', $valid)
+            ->assertJsonCount(1, 'data.route');
+    }
+
+    public function test_finished_tracking_stops_exposing_live_points(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming([
+            'status' => 'Finalizado',
+            'finished_at' => '2026-11-30 12:00:00',
+        ]);
+
+        $this->trackingPoint($id);
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.tracking_state', 'finished')
+            ->assertJsonPath('data.is_active', false)
+            ->assertJsonPath('data.route_finished', true)
+            ->assertJsonPath('data.latest_location', null)
+            ->assertJsonCount(0, 'data.route');
+
+        $this->assertDatabaseCount('programming_locations', 1);
+    }
+
+    public function test_tracking_limits_route_size(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        for ($i = 0; $i < 505; $i++) {
+            $this->trackingPoint($id);
+        }
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertOk()
+            ->assertJsonPath('data.route_truncated', true)
+            ->assertJsonPath('data.point_count', 500)
+            ->assertJsonPath('data.route.0.id', 6)
+            ->assertJsonPath('data.latest_location.id', 505)
+            ->assertJsonCount(500, 'data.route');
+    }
+
+    public function test_tracking_is_rate_limited(): void
+    {
+        $this->prepareTrackingSchema();
+
+        $this->authenticate();
+
+        $id = $this->trackingProgramming();
+
+        for ($i = 0; $i < 10; $i++) {
+            $this->getJson($this->trackingUrl($id))
+                ->assertOk();
+        }
+
+        $this->getJson($this->trackingUrl($id))
+            ->assertStatus(429);
+    }
 }

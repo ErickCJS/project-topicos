@@ -81,3 +81,12 @@ Route::middleware([
     \App\Http\Middleware\EnsureCitizen::class,
     'throttle:60,1,citizen-programmings',
 ])->name('citizen.programmings.show');
+
+\Illuminate\Support\Facades\Route::get(
+    '/programaciones/{programming}/seguimiento',
+    [\App\Http\Controllers\Api\Citizen\CitizenTrackingController::class, 'show']
+)->whereNumber('programming')->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:10,1,citizen-tracking',
+])->name('citizen.tracking.show');

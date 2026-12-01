@@ -261,4 +261,147 @@ class CitizenProgrammingService
             ? trim($value)
             : null;
     }
+
+    private const TRACKING_POLL_SECONDS = 15;
+
+    private const TRACKING_STALE_SECONDS = 120;
+
+    private const TRACKING_MAX_POINTS = 500;
+
+    public function tracking(
+        Zone $zone,
+        int $programmingId
+    ): ?array {
+        $programming = $this->visibleQuery($zone)
+            ->whereKey($programmingId)
+            ->first();
+
+        if ($programming === null) {
+            return null;
+        }
+
+        $summary = $this->serialize($programming, $zone);
+
+        $now = \Carbon\CarbonImmutable::now('UTC');
+
+        $finished = $summary['route_finished'];
+
+        $active = !$finished
+            && $summary['status'] === Programming::STATUS_STARTED
+            && $programming->started_at !== null;
+
+        $state = $finished ? 'finished' : 'pending';
+
+        $route = collect();
+
+        $latestLocation = null;
+
+        $ageSeconds = null;
+
+        $isStale = false;
+
+        $truncated = false;
+
+        if ($active) {
+            $state = 'waiting_location';
+
+            $startedUtc = $programming->started_at
+                ->copy()
+                ->timezone('UTC')
+                ->toDateTimeString();
+
+            $locations = DB::table('programming_locations')
+                ->where('programming_id', $programming->id)
+                ->where('employee_id', $programming->driver_id)
+                ->whereBetween('latitude', [-90, 90])
+                ->whereBetween('longitude', [-180, 180])
+                ->where('recorded_at', '>=', $startedUtc)
+                ->where(
+                    'recorded_at',
+                    '<=',
+                    $now->toDateTimeString()
+                )
+                ->orderByDesc('id')
+                ->limit(self::TRACKING_MAX_POINTS + 1)
+                ->get([
+                    'id',
+                    'latitude',
+                    'longitude',
+                    'accuracy',
+                    'recorded_at',
+                ]);
+
+            $truncated = $locations->count()
+                > self::TRACKING_MAX_POINTS;
+
+            $route = $locations
+                ->take(self::TRACKING_MAX_POINTS)
+                ->reverse()
+                ->values()
+                ->map(function ($location) {
+                    return [
+                        'id' => (int) $location->id,
+                        'latitude' => (float) $location->latitude,
+                        'longitude' => (float) $location->longitude,
+                        'accuracy' => $location->accuracy === null
+                            ? null
+                            : (float) $location->accuracy,
+                        'recorded_at' => \Carbon\CarbonImmutable::parse(
+                            $location->recorded_at,
+                            'UTC'
+                        )->timezone('America/Lima')
+                            ->toIso8601String(),
+                    ];
+                });
+
+            $latestLocation = $route->last();
+
+            if ($latestLocation !== null) {
+                $recordedAt = \Carbon\CarbonImmutable::parse(
+                    $latestLocation['recorded_at']
+                );
+
+                $ageSeconds = max(
+                    0,
+                    (int) floor($recordedAt->diffInSeconds($now))
+                );
+
+                $isStale = $ageSeconds
+                    > self::TRACKING_STALE_SECONDS;
+
+                $state = $isStale ? 'stale' : 'live';
+            }
+        }
+
+        return [
+            'programming_id' => (int) $programming->id,
+            'zone_id' => (int) $zone->id,
+            'zone' => $summary['zone'],
+            'date' => $summary['date'],
+            'shift' => $summary['shift'],
+            'hours' => $summary['hours'],
+            'vehicle' => $summary['vehicle'],
+            'plate' => $summary['plate'],
+            'status' => $summary['status'],
+            'route_started' => $summary['route_started'],
+            'route_finished' => $finished,
+            'started_at' => $summary['started_at'],
+            'finished_at' => $summary['finished_at'],
+            'tracking_state' => $state,
+            'is_active' => $active,
+            'has_location' => $latestLocation !== null,
+            'is_stale' => $isStale,
+            'location_age_seconds' => $ageSeconds,
+            'poll_interval_seconds' => self::TRACKING_POLL_SECONDS,
+            'stale_after_seconds' => self::TRACKING_STALE_SECONDS,
+            'server_time' => $now
+                ->timezone('America/Lima')
+                ->toIso8601String(),
+            'latest_location' => $latestLocation,
+            'perimeter' => $zone->perimeter,
+            'route' => $route->all(),
+            'point_count' => $route->count(),
+            'route_truncated' => $truncated,
+        ];
+    }
 }
