@@ -10,9 +10,12 @@
 
 <div class="modal-body vehicle-modal-body">
     @php
+        $photoPath = $profileImage ? ltrim($profileImage->imagen, '/') : null;
         $imageUrl = $profileImage
-            ? asset('storage/'.$profileImage->imagen)
-            : asset('storage/images/no_logo.png');
+            ? (str_starts_with($photoPath, 'images/')
+                ? asset($photoPath)
+                : asset('storage/'.$photoPath))
+            : $defaultImageUrl;
     @endphp
 
     <div class="row g-4 align-items-start vehicle-show-layout">

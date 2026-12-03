@@ -17,9 +17,15 @@
     <div class="vehicle-photo-grid" id="preview-photos">
 
         @forelse ($photos as $photo)
+            @php
+                $photoPath = ltrim($photo->imagen, '/');
+                $photoUrl = str_starts_with($photoPath, 'images/')
+                    ? asset($photoPath)
+                    : asset('storage/' . $photoPath);
+            @endphp
             <x-card-vehicle
                 :id="$photo->id"
-                :url="asset('storage/' . $photo->imagen)"
+                :url="$photoUrl"
                 :profile="$photo->profile"
             />
         @empty

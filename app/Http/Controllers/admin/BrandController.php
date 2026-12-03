@@ -171,7 +171,7 @@ class BrandController extends Controller
     private function logoUrl(Brand $brand): string
     {
         return $brand->logo
-            ? asset($brand->logo)
-            : asset('storage/images/no_logo.png');
+            ? asset(ltrim($brand->logo, '/'))
+            : asset('images/brands/catalog.svg#default');
     }
 }

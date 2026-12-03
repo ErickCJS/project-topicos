@@ -50,9 +50,7 @@ class VehiclesController extends Controller
 
             return DataTables::of($vehicles)
                 ->addColumn('logo', function ($vehicle) {
-                    $logo = empty($vehicle->logo)
-                        ? asset('storage/images/no_logo.png')
-                        : asset('storage/'.$vehicle->logo);
+                    $logo = $this->vehicleImageUrl($vehicle->logo, $vehicle->type);
 
                     return '<button type="button" class="vehicle-logo-preview" data-image="'.e($logo).'" data-vehicle="'.e($vehicle->name).'" title="Ver imagen de '.e($vehicle->name).'" aria-label="Ver imagen de '.e($vehicle->name).'">
                                 <img src="'.e($logo).'" alt="Imagen de '.e($vehicle->name).'" loading="lazy" decoding="async">
@@ -100,8 +98,9 @@ class VehiclesController extends Controller
         $vehicle = Vehicle::with(['brand', 'model', 'color', 'type', 'images'])
             ->findOrFail($id);
         $profileImage = $vehicle->images->firstWhere('profile', 1) ?? $vehicle->images->first();
+        $defaultImageUrl = $this->defaultVehicleImageUrl($vehicle->type?->name);
 
-        return view('admin.vehicles.show', compact('vehicle', 'profileImage'));
+        return view('admin.vehicles.show', compact('vehicle', 'profileImage', 'defaultImageUrl'));
     }
 
     public function edit(string $id)
@@ -317,6 +316,41 @@ class VehiclesController extends Controller
                 'mensaje' => 'No fue posible seleccionar la imagen principal.',
             ], 500);
         }
+    }
+
+    /**
+     * Las imágenes versionadas de public/ usan /images.
+     * Las fotografías antiguas subidas a Laravel conservan /storage.
+     */
+    private function vehicleImageUrl(?string $path, ?string $typeName = null): string
+    {
+        if (filled($path)) {
+            $path = ltrim($path, '/');
+
+            return str_starts_with($path, 'images/')
+                ? asset($path)
+                : asset('storage/'.$path);
+        }
+
+        return $this->defaultVehicleImageUrl($typeName);
+    }
+
+    private function defaultVehicleImageUrl(?string $typeName): string
+    {
+        $type = mb_strtolower($typeName ?? '');
+
+        $folder = match (true) {
+            str_contains($type, 'compactadora') => 'compactadora',
+            str_contains($type, 'cisterna') => 'cisterna',
+            str_contains($type, 'volquete') => 'volquete',
+            str_contains($type, 'montacargas') => 'montacargas',
+            str_contains($type, 'retroexcavadora') => 'retroexcavadora',
+            str_contains($type, 'grúa'), str_contains($type, 'grua') => 'grua',
+            str_contains($type, 'furgón'), str_contains($type, 'furgon') => 'furgon',
+            default => 'default',
+        };
+
+        return asset("images/vehicles/catalog.svg#{$folder}-01");
     }
 
     private function validatedData(Request $request, ?Vehicle $vehicle = null): array
