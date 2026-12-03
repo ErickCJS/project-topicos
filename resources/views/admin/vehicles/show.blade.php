@@ -14,9 +14,11 @@
             ? ltrim($profileImage->imagen, '/')
             : null;
         $imageUrl = $photoPath
-            ? (str_starts_with($photoPath, 'images/')
-                ? asset($photoPath)
-                : asset('storage/'.$photoPath))
+            ? ((str_starts_with($photoPath, 'http://') || str_starts_with($photoPath, 'https://'))
+                ? $photoPath
+                : (str_starts_with($photoPath, 'images/')
+                    ? asset($photoPath)
+                    : asset('storage/'.$photoPath)))
             : $defaultImageUrl;
     @endphp
 
