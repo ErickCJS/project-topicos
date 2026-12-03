@@ -19,9 +19,11 @@
         @forelse ($photos as $photo)
             @php
                 $photoPath = ltrim($photo->imagen, '/');
-                $photoUrl = str_starts_with($photoPath, 'images/')
-                    ? asset($photoPath)
-                    : asset('storage/' . $photoPath);
+                $photoUrl = (str_starts_with($photoPath, 'http://') || str_starts_with($photoPath, 'https://'))
+                    ? $photoPath
+                    : (str_starts_with($photoPath, 'images/')
+                        ? asset($photoPath)
+                        : asset('storage/' . $photoPath));
             @endphp
             <x-card-vehicle
                 :id="$photo->id"
