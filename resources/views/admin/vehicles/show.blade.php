@@ -10,8 +10,10 @@
 
 <div class="modal-body vehicle-modal-body">
     @php
-        $photoPath = $profileImage ? ltrim($profileImage->imagen, '/') : null;
-        $imageUrl = $profileImage
+        $photoPath = filled($profileImage?->imagen)
+            ? ltrim($profileImage->imagen, '/')
+            : null;
+        $imageUrl = $photoPath
             ? (str_starts_with($photoPath, 'images/')
                 ? asset($photoPath)
                 : asset('storage/'.$photoPath))
