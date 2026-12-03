@@ -9,9 +9,11 @@ use App\Models\admin\Province;
 use App\Models\admin\Zone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Yajra\DataTables\Facades\DataTables;
+use Throwable;
 
 class ZoneController extends Controller
 {
@@ -29,9 +31,9 @@ class ZoneController extends Controller
                 ->editColumn('updated_at', fn (Zone $zone) => $zone->updated_at?->format('d/m/Y H:i:s'))
                 ->addColumn('actions', function (Zone $zone) {
                     return '<div class="zone-actions">'
-                        .'<button type="button" class="btn btn-info btn-sm zone-action-btn btnVer" data-url="'.e(route('zones.show', $zone)).'" title="Ver" aria-label="Ver zona"><i class="bi bi-eye" aria-hidden="true"></i></button>'
-                        .'<button type="button" class="btn btn-warning btn-sm zone-action-btn btnEditar" data-url="'.e(route('zones.edit', $zone)).'" title="Editar" aria-label="Editar zona"><i class="bi bi-pencil-square" aria-hidden="true"></i></button>'
-                        .'<button type="button" class="btn btn-danger btn-sm zone-action-btn btnEliminar" data-url="'.e(route('zones.destroy', $zone)).'" title="Eliminar" aria-label="Eliminar zona"><i class="bi bi-trash" aria-hidden="true"></i></button>'
+                        .'<button type="button" class="btn btn-outline-primary btn-sm zone-action-btn btnVer" data-url="'.e(route('zones.show', $zone)).'" title="Ver" aria-label="Ver zona"><i class="bi bi-eye" aria-hidden="true"></i></button>'
+                        .'<button type="button" class="btn btn-outline-warning btn-sm zone-action-btn btnEditar" data-url="'.e(route('zones.edit', $zone)).'" title="Editar" aria-label="Editar zona"><i class="bi bi-pencil-square" aria-hidden="true"></i></button>'
+                        .'<button type="button" class="btn btn-outline-danger btn-sm zone-action-btn btnEliminar" data-url="'.e(route('zones.destroy', $zone)).'" title="Eliminar" aria-label="Eliminar zona"><i class="bi bi-trash" aria-hidden="true"></i></button>'
                         .'</div>';
                 })
                 ->rawColumns(['actions'])
@@ -72,12 +74,26 @@ class ZoneController extends Controller
 
     public function update(Request $request, Zone $zone)
     {
-        $zone->update($this->validatedData($request, $zone));
+        try {
+            $data = $this->validatedData($request, $zone);
 
-        return response()->json([
-            'message' => 'Zona actualizada correctamente.',
-            'mensaje' => 'Zona actualizada correctamente.',
-        ]);
+            $zone->update($data);
+
+            return response()->json([
+                'message' => 'Zona actualizada correctamente.',
+                'mensaje' => 'Zona actualizada correctamente.',
+            ]);
+        } catch (Throwable $e) {
+            Log::channel('stderr')->error('ERROR AL ACTUALIZAR ZONA', [
+                'zone_id' => $zone->id,
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+
+            throw $e;
+        }
     }
 
     public function destroy(Zone $zone)
