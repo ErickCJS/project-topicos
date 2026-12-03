@@ -8,9 +8,13 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\DB;
 
 Route::get('/user', function (Request $request) {
+    abort_if($request->user() instanceof \App\Models\Citizen, 403);
+
     return $request->user();
 })->middleware(['auth:sanctum', App\Http\Middleware\EnsureActiveUser::class]);
 Route::middleware(['auth:sanctum', App\Http\Middleware\EnsureActiveUser::class])->get('/me/access', function (Request $request, App\Services\UserPermissionService $service) {
+    abort_if($request->user() instanceof \App\Models\Citizen, 403);
+
     $user = $request->user();
     return response()->json([
         'is_admin' => (bool) $user->is_admin,
@@ -59,3 +63,6 @@ Route::middleware('auth:sanctum')->group(function () {
         ->middleware('throttle:30,1');
     Route::get('/conductor/programaciones/{programming}', [DriverProgrammingController::class, 'show']);
 });
+
+// API Ciudadano V2
+Route::prefix('v1/ciudadano')->group(base_path('routes/api_citizen.php'));
