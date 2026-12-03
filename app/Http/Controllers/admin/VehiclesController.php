@@ -189,7 +189,11 @@ class VehiclesController extends Controller
 
     public function retonar_rutas_fotos(int $vehicle_id)
     {
-        return VehicleImage::where('vehicle_id', $vehicle_id)->orderBy('id')->get();
+        return VehicleImage::where('vehicle_id', $vehicle_id)
+            ->whereNotNull('imagen')
+            ->where('imagen', '<>', '')
+            ->orderBy('id')
+            ->get();
     }
 
     public function retornar_vista_imagenes(int $vehicle_id)
