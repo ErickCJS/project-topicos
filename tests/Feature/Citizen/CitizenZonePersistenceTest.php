@@ -37,6 +37,7 @@ class CitizenZonePersistenceTest extends TestCase
             '2026_11_20_000000_create_citizens_table.php',
             '2026_11_20_100000_create_citizen_zone_assignments_table.php',
             '2026_11_20_110000_enforce_active_citizen_zone_assignment.php',
+            '2026_12_03_091301_modify_citizen_zone_assignments_for_manual.php',
         ];
 
         foreach ($migrations as $file) {
@@ -138,13 +139,62 @@ class CitizenZonePersistenceTest extends TestCase
 
         $previous = $this->createAssignment($citizen, $zone1);
 
-        $previous->update([
-            'ended_at' => now(),
-        ]);
+$previous->update([
+    'ended_at' => now(),
+]);
 
-        $current = $this->createAssignment($citizen, $zone2);
+$previous->refresh();
 
-        $citizen->zone()->associate($zone2);
+// 1. Comprobar que ended_at se guardó realmente.
+$endedAt = DB::table('citizen_zone_assignments')
+    ->where('id', $previous->id)
+    ->value('ended_at');
+
+$this->assertNotNull(
+    $endedAt,
+    'ERROR: La asignación anterior no se cerró.'
+);
+
+// 2. Comprobar que ya no existen asignaciones activas.
+$activeCount = DB::table('citizen_zone_assignments')
+    ->where('citizen_id', $citizen->id)
+    ->whereNull('ended_at')
+    ->count();
+
+$this->assertSame(
+    0,
+    $activeCount,
+    'ERROR: Todavía existe una asignación activa.'
+);
+
+// 3. Inspeccionar las restricciones UNIQUE de SQLite.
+$uniqueIndexes = array_values(array_filter(
+    DB::select("PRAGMA index_list('citizen_zone_assignments')"),
+    fn ($index) => (int) $index->unique === 1
+));
+
+$this->assertCount(
+    1,
+    $uniqueIndexes,
+    'Índices UNIQUE encontrados: '.json_encode($uniqueIndexes)
+);
+
+$this->assertSame(
+    'citizen_zone_assignments_active_citizen_unique',
+    $uniqueIndexes[0]->name
+);
+
+$this->assertSame(
+    1,
+    (int) $uniqueIndexes[0]->partial,
+    'El indice UNIQUE debe ser parcial.'
+);
+// 4. Intentar crear la nueva asignación.
+$current = $this->createAssignment($citizen, $zone2);
+
+$previous->refresh();
+
+$citizen->zone()->associate($zone2);
         $citizen->save();
         $citizen->refresh();
 

@@ -65,9 +65,10 @@ class CitizenZoneController extends Controller
             'assignment' => $assignment ? [
                 'id' => $assignment->id,
                 'zone_id' => $assignment->zone_id,
-                'latitude' => (float) $assignment->latitude,
-                'longitude' => (float) $assignment->longitude,
-                'accuracy' => (float) $assignment->accuracy,
+                'latitude' => $assignment->latitude === null ? null : (float) $assignment->latitude,
+                'longitude' => $assignment->longitude === null ? null : (float) $assignment->longitude,
+                'accuracy' => $assignment->accuracy === null ? null : (float) $assignment->accuracy,
+                'assignment_method' => $assignment->assignment_method,
                 'assigned_at' => $assignment->assigned_at->toISOString(),
             ] : null,
         ]);
@@ -170,14 +171,71 @@ class CitizenZoneController extends Controller
             'assignment' => [
                 'id' => $assignment->id,
                 'zone_id' => $assignment->zone_id,
-                'latitude' => (float) $assignment->latitude,
-                'longitude' => (float) $assignment->longitude,
-                'accuracy' => (float) $assignment->accuracy,
+                'latitude' => $assignment->latitude === null ? null : (float) $assignment->latitude,
+                'longitude' => $assignment->longitude === null ? null : (float) $assignment->longitude,
+                'accuracy' => $assignment->accuracy === null ? null : (float) $assignment->accuracy,
+                'assignment_method' => $assignment->assignment_method,
                 'assigned_at' => $assignment->assigned_at->toISOString(),
             ],
         ]);
     }
 
+    public function assignManually(
+        \App\Http\Requests\Citizen\AssignCitizenZoneManuallyRequest $request,
+        \App\Services\Citizen\CitizenZoneAssignmentService $assignments
+    ): JsonResponse {
+        $data = $request->validated();
+
+        $result = $assignments->assignManually(
+            (int) $request->user()->id,
+            (int) $data['zone_id'],
+            $data['expected_zone_id'] === null
+                ? null
+                : (int) $data['expected_zone_id']
+        );
+
+        if ($result['status'] === 'conflict') {
+            $message = match ($result['code']) {
+                'zone_changed' => 'Tu zona cambió. Actualiza tu información.',
+                'inconsistent_assignment' => 'No se pudo verificar tu asignación actual.',
+                'zone_unavailable' => 'La zona seleccionada no está disponible.',
+                default => 'No se pudo asignar la zona.',
+            };
+
+            return response()->json([
+                'success' => false,
+                'message' => $message,
+                'code' => $result['code'],
+                'zone_id' => $result['zone_id'],
+            ], 409);
+        }
+
+        $zone = $result['zone'];
+        $assignment = $result['assignment'];
+
+        $message = match ($result['status']) {
+            'assigned' => 'Tu zona fue asignada correctamente.',
+            'changed' => 'Tu zona fue actualizada correctamente.',
+            'unchanged' => 'Ya perteneces a esta zona.',
+        };
+
+        return response()->json([
+            'success' => true,
+            'message' => $message,
+            'status' => $result['status'],
+            'zone_id' => $zone->id,
+            'zone' => $this->zoneData($zone),
+            'assignment' => [
+                'id' => $assignment->id,
+                'zone_id' => $assignment->zone_id,
+                'latitude' => $assignment->latitude === null ? null : (float) $assignment->latitude,
+                'longitude' => $assignment->longitude === null ? null : (float) $assignment->longitude,
+                'accuracy' => $assignment->accuracy === null ? null : (float) $assignment->accuracy,
+                'assignment_method' => $assignment->assignment_method,
+                'assigned_at' => $assignment->assigned_at->toISOString(),
+            ],
+        ]);
+    }
     private function zoneData(Zone $zone): array
     {
         return [

@@ -56,6 +56,14 @@ Route::middleware([
     \App\Http\Middleware\EnsureCitizen::class,
     'throttle:10,1,citizen-zone-confirm',
 ])->name('citizen.zones.confirm');
+\Illuminate\Support\Facades\Route::post(
+    '/zonas/asignar-manual',
+    [\App\Http\Controllers\Api\Citizen\CitizenZoneController::class, 'assignManually']
+)->middleware([
+    'auth:sanctum',
+    \App\Http\Middleware\EnsureCitizen::class,
+    'throttle:10,1,citizen-zone-confirm',
+])->name('citizen.zones.assign-manual');
 
 \Illuminate\Support\Facades\Route::middleware([
     'auth:sanctum',
