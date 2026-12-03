@@ -7,6 +7,7 @@ import io
 import json
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -21,12 +22,52 @@ SESSION = requests.Session()
 SESSION.headers.update({"User-Agent": USER_AGENT})
 
 def fetch_commons_file(filename: str) -> bytes:
+    """Download one Commons original while respecting its temporary rate limits."""
     url = "https://commons.wikimedia.org/wiki/Special:FilePath/" + quote(filename, safe="")
-    response = SESSION.get(url, timeout=120, allow_redirects=True)
-    response.raise_for_status()
-    if not response.content or len(response.content) < 200:
-        raise RuntimeError(f"Descarga vacía o incompleta: {filename}")
-    return response.content
+    last_error = None
+
+    for attempt in range(7):
+        try:
+            response = SESSION.get(url, timeout=120, allow_redirects=True)
+
+            if response.status_code in (429, 500, 502, 503, 504):
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    wait_seconds = max(30, int(retry_after))
+                except (TypeError, ValueError):
+                    wait_seconds = min(60 * (2 ** attempt), 300)
+
+                print(
+                    f"Commons respondió HTTP {response.status_code} para {filename}; "
+                    f"nuevo intento en {wait_seconds}s ({attempt + 1}/7).",
+                    flush=True,
+                )
+                response.close()
+                time.sleep(wait_seconds)
+                continue
+
+            response.raise_for_status()
+            data = response.content
+            response.close()
+
+            if not data or len(data) < 200:
+                raise RuntimeError(f"Descarga vacía o incompleta: {filename}")
+
+            # Evita ráfagas de peticiones al servidor de archivos de Commons.
+            time.sleep(5)
+            return data
+
+        except requests.RequestException as exc:
+            last_error = exc
+            wait_seconds = min(30 * (2 ** attempt), 240)
+            print(
+                f"Error de red descargando {filename}: {exc}; "
+                f"nuevo intento en {wait_seconds}s ({attempt + 1}/7).",
+                flush=True,
+            )
+            time.sleep(wait_seconds)
+
+    raise RuntimeError(f"No se pudo descargar {filename} después de 7 intentos: {last_error}")
 
 def safe_webp(data: bytes, destination: Path) -> None:
     try:
