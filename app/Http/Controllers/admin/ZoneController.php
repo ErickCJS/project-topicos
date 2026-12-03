@@ -9,9 +9,11 @@ use App\Models\admin\Province;
 use App\Models\admin\Zone;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Yajra\DataTables\Facades\DataTables;
+use Throwable;
 
 class ZoneController extends Controller
 {
@@ -72,12 +74,26 @@ class ZoneController extends Controller
 
     public function update(Request $request, Zone $zone)
     {
-        $zone->update($this->validatedData($request, $zone));
+        try {
+            $data = $this->validatedData($request, $zone);
 
-        return response()->json([
-            'message' => 'Zona actualizada correctamente.',
-            'mensaje' => 'Zona actualizada correctamente.',
-        ]);
+            $zone->update($data);
+
+            return response()->json([
+                'message' => 'Zona actualizada correctamente.',
+                'mensaje' => 'Zona actualizada correctamente.',
+            ]);
+        } catch (Throwable $e) {
+            Log::channel('stderr')->error('ERROR AL ACTUALIZAR ZONA', [
+                'zone_id' => $zone->id,
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+
+            throw $e;
+        }
     }
 
     public function destroy(Zone $zone)
