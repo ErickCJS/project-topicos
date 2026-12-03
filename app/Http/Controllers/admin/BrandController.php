@@ -170,8 +170,15 @@ class BrandController extends Controller
 
     private function logoUrl(Brand $brand): string
     {
-        return $brand->logo
-            ? asset(ltrim($brand->logo, '/'))
-            : asset('images/brands/default.svg');
+        if (!filled($brand->logo)) {
+            return asset('images/brands/default.svg');
+        }
+
+        // Permite logos alojados en una URL HTTPS y conserva las rutas locales.
+        if (preg_match('#^https?://#i', $brand->logo) === 1) {
+            return $brand->logo;
+        }
+
+        return asset(ltrim($brand->logo, '/'));
     }
 }
