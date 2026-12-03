@@ -254,51 +254,233 @@ class ZoneController extends Controller
         return ['type' => 'Polygon', 'coordinates' => [$coordinates]];
     }
 
+    /**
+     * TiDB Cloud no ofrece ST_GeomFromGeoJSON en la instancia utilizada por el proyecto.
+     * La validación geométrica se realiza en PHP para no depender de funciones espaciales SQL.
+     */
     private function validateZoneOverlap(array $perimeter, ?Zone $zone = null): void
     {
-        if (DB::connection()->getDriverName() !== 'mysql') {
-            return;
-        }
+        $ring = $perimeter['coordinates'][0] ?? [];
 
-        $geojson = json_encode(
-            $perimeter,
-            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-        );
-
-        $valid = DB::selectOne(
-            'SELECT ST_IsValid(ST_GeomFromGeoJSON(?)) AS valid',
-            [$geojson]
-        );
-
-        if (! $valid || ! $valid->valid) {
+        if ($this->hasSelfIntersection($ring)) {
             $this->validationError(
                 'perimeter',
-                'El perímetro no es válido. Revise que sus líneas no se crucen.'
+                'El perímetro no es válido porque sus líneas se cruzan entre sí.'
             );
         }
 
-        $query = Zone::query()
-            ->select(['id', 'name'])
+        $zones = Zone::query()
+            ->select(['id', 'name', 'perimeter'])
             ->whereNotNull('perimeter')
-            ->whereRaw(
-                "ST_Intersects(ST_GeomFromGeoJSON(perimeter), ST_GeomFromGeoJSON(?)) = 1 AND ST_Touches(ST_GeomFromGeoJSON(perimeter), ST_GeomFromGeoJSON(?)) = 0",
-                [$geojson, $geojson]
-            );
+            ->when($zone !== null, fn ($query) => $query->whereKeyNot($zone->getKey()))
+            ->get();
 
-        if ($zone !== null) {
-            $query->whereKeyNot($zone->getKey());
+        foreach ($zones as $existingZone) {
+            $existingPerimeter = $existingZone->perimeter;
+
+            if (is_string($existingPerimeter)) {
+                $existingPerimeter = json_decode($existingPerimeter, true);
+            }
+
+            $existingRing = is_array($existingPerimeter)
+                ? ($existingPerimeter['coordinates'][0] ?? [])
+                : [];
+
+            if (count($existingRing) < 4) {
+                continue;
+            }
+
+            if ($this->polygonsOverlap($ring, $existingRing)) {
+                $this->validationError(
+                    'perimeter',
+                    'No se puede guardar esta zona porque se superpone con "'
+                    . $existingZone->name
+                    . '". Modifique el perímetro para evitar la superposición.'
+                );
+            }
+        }
+    }
+
+    /**
+     * Detecta cruces o contactos entre lados no consecutivos del mismo polígono.
+     */
+    private function hasSelfIntersection(array $ring): bool
+    {
+        $segmentCount = count($ring) - 1;
+
+        for ($i = 0; $i < $segmentCount; $i++) {
+            for ($j = $i + 1; $j < $segmentCount; $j++) {
+                if ($j === $i + 1 || ($i === 0 && $j === $segmentCount - 1)) {
+                    continue;
+                }
+
+                if ($this->segmentsIntersect($ring[$i], $ring[$i + 1], $ring[$j], $ring[$j + 1])) {
+                    return true;
+                }
+            }
         }
 
-        $conflict = $query->first();
+        return false;
+    }
 
-        if ($conflict) {
-            $this->validationError(
-                'perimeter',
-                'No se puede guardar esta zona porque se superpone con "'
-                . $conflict->name
-                . '". Modifique el perímetro para evitar la superposición.'
-            );
+    /**
+     * Devuelve true cuando dos polígonos comparten área interior.
+     * El simple contacto de bordes no se considera superposición.
+     */
+    private function polygonsOverlap(array $a, array $b): bool
+    {
+        $aSegments = count($a) - 1;
+        $bSegments = count($b) - 1;
+
+        for ($i = 0; $i < $aSegments; $i++) {
+            for ($j = 0; $j < $bSegments; $j++) {
+                if ($this->segmentsProperlyIntersect($a[$i], $a[$i + 1], $b[$j], $b[$j + 1])) {
+                    return true;
+                }
+            }
         }
+
+        foreach (array_slice($a, 0, -1) as $point) {
+            if ($this->pointInPolygon($point, $b) === 1) {
+                return true;
+            }
+        }
+
+        foreach (array_slice($b, 0, -1) as $point) {
+            if ($this->pointInPolygon($point, $a) === 1) {
+                return true;
+            }
+        }
+
+        // También detecta polígonos idénticos o uno contenido completamente en otro.
+        $insideA = $this->findInteriorPoint($a);
+        if ($insideA !== null && $this->pointInPolygon($insideA, $b) === 1) {
+            return true;
+        }
+
+        $insideB = $this->findInteriorPoint($b);
+        return $insideB !== null && $this->pointInPolygon($insideB, $a) === 1;
+    }
+
+    /**
+     * Intersección estricta: ignora el mero contacto entre límites.
+     */
+    private function segmentsProperlyIntersect(array $a, array $b, array $c, array $d): bool
+    {
+        $o1 = $this->crossProduct($a, $b, $c);
+        $o2 = $this->crossProduct($a, $b, $d);
+        $o3 = $this->crossProduct($c, $d, $a);
+        $o4 = $this->crossProduct($c, $d, $b);
+        $epsilon = 1.0E-12;
+
+        return (($o1 > $epsilon && $o2 < -$epsilon) || ($o1 < -$epsilon && $o2 > $epsilon))
+            && (($o3 > $epsilon && $o4 < -$epsilon) || ($o3 < -$epsilon && $o4 > $epsilon));
+    }
+
+    private function segmentsIntersect(array $a, array $b, array $c, array $d): bool
+    {
+        $epsilon = 1.0E-12;
+        $o1 = $this->crossProduct($a, $b, $c);
+        $o2 = $this->crossProduct($a, $b, $d);
+        $o3 = $this->crossProduct($c, $d, $a);
+        $o4 = $this->crossProduct($c, $d, $b);
+
+        if ((($o1 > $epsilon && $o2 < -$epsilon) || ($o1 < -$epsilon && $o2 > $epsilon))
+            && (($o3 > $epsilon && $o4 < -$epsilon) || ($o3 < -$epsilon && $o4 > $epsilon))) {
+            return true;
+        }
+
+        return (abs($o1) <= $epsilon && $this->pointOnSegment($c, $a, $b))
+            || (abs($o2) <= $epsilon && $this->pointOnSegment($d, $a, $b))
+            || (abs($o3) <= $epsilon && $this->pointOnSegment($a, $c, $d))
+            || (abs($o4) <= $epsilon && $this->pointOnSegment($b, $c, $d));
+    }
+
+    private function crossProduct(array $a, array $b, array $point): float
+    {
+        return (($b[0] - $a[0]) * ($point[1] - $a[1]))
+            - (($b[1] - $a[1]) * ($point[0] - $a[0]));
+    }
+
+    private function pointOnSegment(array $point, array $a, array $b): bool
+    {
+        $epsilon = 1.0E-10;
+
+        return abs($this->crossProduct($a, $b, $point)) <= $epsilon
+            && $point[0] >= min($a[0], $b[0]) - $epsilon
+            && $point[0] <= max($a[0], $b[0]) + $epsilon
+            && $point[1] >= min($a[1], $b[1]) - $epsilon
+            && $point[1] <= max($a[1], $b[1]) + $epsilon;
+    }
+
+    /**
+     * 1 = interior, 0 = borde, -1 = exterior.
+     */
+    private function pointInPolygon(array $point, array $ring): int
+    {
+        $inside = false;
+        $count = count($ring);
+
+        for ($i = 0, $j = $count - 1; $i < $count; $j = $i++) {
+            $a = $ring[$j];
+            $b = $ring[$i];
+
+            if ($this->pointOnSegment($point, $a, $b)) {
+                return 0;
+            }
+
+            if (($a[1] > $point[1]) !== ($b[1] > $point[1])) {
+                $intersectionX = (($b[0] - $a[0]) * ($point[1] - $a[1]) / ($b[1] - $a[1])) + $a[0];
+
+                if ($point[0] < $intersectionX) {
+                    $inside = ! $inside;
+                }
+            }
+        }
+
+        return $inside ? 1 : -1;
+    }
+
+    /**
+     * Obtiene un punto interior mediante una línea horizontal entre niveles de vértices.
+     */
+    private function findInteriorPoint(array $ring): ?array
+    {
+        $ys = array_values(array_unique(array_map(
+            static fn (array $point) => (float) $point[1],
+            array_slice($ring, 0, -1)
+        )));
+        sort($ys, SORT_NUMERIC);
+
+        for ($level = 0; $level < count($ys) - 1; $level++) {
+            if (($ys[$level + 1] - $ys[$level]) < 1.0E-12) {
+                continue;
+            }
+
+            $y = ($ys[$level] + $ys[$level + 1]) / 2;
+            $intersections = [];
+
+            for ($i = 0, $count = count($ring) - 1; $i < $count; $i++) {
+                $a = $ring[$i];
+                $b = $ring[$i + 1];
+
+                if (($a[1] > $y) !== ($b[1] > $y)) {
+                    $intersections[] = $a[0] + (($y - $a[1]) * ($b[0] - $a[0]) / ($b[1] - $a[1]));
+                }
+            }
+
+            sort($intersections, SORT_NUMERIC);
+
+            for ($i = 0; $i + 1 < count($intersections); $i += 2) {
+                $candidate = [($intersections[$i] + $intersections[$i + 1]) / 2, $y];
+
+                if ($this->pointInPolygon($candidate, $ring) === 1) {
+                    return $candidate;
+                }
+            }
+        }
+
+        return null;
     }
     private function validationError(string $field, string $message): never
     {
