@@ -15,6 +15,7 @@ COPY composer.json composer.lock ./
 COPY app ./app
 COPY bootstrap ./bootstrap
 COPY config ./config
+COPY certificates ./certificates
 COPY database ./database
 COPY lang ./lang
 COPY public ./public
