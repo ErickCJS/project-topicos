@@ -331,6 +331,11 @@ class VehiclesController extends Controller
         if (filled($path)) {
             $path = ltrim($path, '/');
 
+            // Permite imágenes remotas HTTPS y conserva las rutas locales existentes.
+            if (preg_match('#^https?://#i', $path) === 1) {
+                return $path;
+            }
+
             return str_starts_with($path, 'images/')
                 ? asset($path)
                 : asset('storage/'.$path);
