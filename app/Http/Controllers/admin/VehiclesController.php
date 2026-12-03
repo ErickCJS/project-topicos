@@ -350,7 +350,7 @@ class VehiclesController extends Controller
             default => 'default',
         };
 
-        return asset("images/vehicles/catalog.svg#{$folder}-01");
+        return asset("images/vehicles/{$folder}/01.webp");
     }
 
     private function validatedData(Request $request, ?Vehicle $vehicle = null): array

@@ -172,6 +172,6 @@ class BrandController extends Controller
     {
         return $brand->logo
             ? asset(ltrim($brand->logo, '/'))
-            : asset('images/brands/catalog.svg#default');
+            : asset('images/brands/default.svg');
     }
 }
