@@ -56,6 +56,7 @@ class CitizenZoneApiTest extends TestCase
             '2026_11_20_000000_create_citizens_table.php',
             '2026_11_20_100000_create_citizen_zone_assignments_table.php',
             '2026_11_20_110000_enforce_active_citizen_zone_assignment.php',
+            '2026_12_03_091301_modify_citizen_zone_assignments_for_manual.php',
         ];
 
         foreach ($migrations as $file) {
@@ -452,4 +453,132 @@ class CitizenZoneApiTest extends TestCase
 
         $this->assertDatabaseCount('citizen_zone_assignments', 0);
     }
+    public function test_manual_assignment_works_without_gps_coordinates(): void
+    {
+        $this->authenticate();
+
+        $this->postJson(self::BASE.'/zonas/asignar-manual', [
+            'zone_id' => $this->zone1->id,
+            'expected_zone_id' => null,
+        ])->assertOk()
+            ->assertJsonPath('status', 'assigned')
+            ->assertJsonPath('zone_id', $this->zone1->id)
+            ->assertJsonPath('assignment.latitude', null)
+            ->assertJsonPath('assignment.longitude', null)
+            ->assertJsonPath('assignment.accuracy', null)
+            ->assertJsonPath('assignment.assignment_method', 'manual');
+
+        $this->assertDatabaseHas('citizen_zone_assignments', [
+            'citizen_id' => $this->citizen->id,
+            'zone_id' => $this->zone1->id,
+            'latitude' => null,
+            'longitude' => null,
+            'accuracy' => null,
+            'assignment_method' => 'manual',
+            'ended_at' => null,
+        ]);
+
+        $this->assertSame(
+            $this->zone1->id,
+            $this->citizen->refresh()->zone_id
+        );
+    }
+
+    public function test_manual_assignment_can_change_zone_and_preserve_history(): void
+    {
+        $this->authenticate();
+
+        $this->postJson(
+            self::BASE.'/zonas/confirmar',
+            $this->confirmation($this->zone1->id)
+        )->assertOk();
+
+        $previous = $this->citizen
+            ->activeZoneAssignment()
+            ->firstOrFail();
+
+        $this->postJson(self::BASE.'/zonas/asignar-manual', [
+            'zone_id' => $this->zone2->id,
+            'expected_zone_id' => $this->zone1->id,
+        ])->assertOk()
+            ->assertJsonPath('status', 'changed')
+            ->assertJsonPath('zone_id', $this->zone2->id)
+            ->assertJsonPath('assignment.assignment_method', 'manual');
+
+        $this->assertNotNull($previous->refresh()->ended_at);
+
+        $this->assertDatabaseCount('citizen_zone_assignments', 2);
+
+        $this->assertSame(
+            $this->zone2->id,
+            $this->citizen->refresh()->zone_id
+        );
+
+        $this->assertSame(1, CitizenZoneAssignment::active()->count());
+    }
+
+    public function test_manual_assignment_rejects_zone_without_valid_perimeter(): void
+    {
+        $this->authenticate();
+
+        $invalidZone = Zone::create([
+            'name' => 'Zona sin cobertura',
+            'district_id' => $this->zone1->district_id,
+            'perimeter' => null,
+        ]);
+
+        $this->postJson(self::BASE.'/zonas/asignar-manual', [
+            'zone_id' => $invalidZone->id,
+            'expected_zone_id' => null,
+        ])->assertConflict()
+            ->assertJsonPath('code', 'zone_unavailable');
+
+        $this->assertDatabaseCount('citizen_zone_assignments', 0);
+        $this->assertNull($this->citizen->refresh()->zone_id);
+    }
+
+    public function test_manual_assignment_does_not_duplicate_same_zone(): void
+    {
+        $this->authenticate();
+
+        $payload = [
+            'zone_id' => $this->zone1->id,
+            'expected_zone_id' => null,
+        ];
+
+        $this->postJson(
+            self::BASE.'/zonas/asignar-manual',
+            $payload
+        )->assertOk()->assertJsonPath('status', 'assigned');
+
+        $this->postJson(self::BASE.'/zonas/asignar-manual', [
+            'zone_id' => $this->zone1->id,
+            'expected_zone_id' => $this->zone1->id,
+        ])->assertOk()
+            ->assertJsonPath('status', 'unchanged');
+
+        $this->assertDatabaseCount('citizen_zone_assignments', 1);
+    }
+
+    public function test_manual_assignment_rejects_stale_expected_zone(): void
+    {
+        $this->authenticate();
+
+        $this->postJson(self::BASE.'/zonas/asignar-manual', [
+            'zone_id' => $this->zone1->id,
+            'expected_zone_id' => $this->zone2->id,
+        ])->assertConflict()
+            ->assertJsonPath('code', 'zone_changed');
+
+        $this->assertDatabaseCount('citizen_zone_assignments', 0);
+    }
+
+    public function test_manual_assignment_requires_authentication(): void
+    {
+        $this->postJson(self::BASE.'/zonas/asignar-manual', [
+            'zone_id' => $this->zone1->id,
+            'expected_zone_id' => null,
+        ])->assertUnauthorized();
+    }
+
 }

@@ -15,6 +15,7 @@ class CitizenZoneAssignment extends Model
         'latitude',
         'longitude',
         'accuracy',
+	'assignment_method',
         'assigned_at',
         'ended_at',
     ];
