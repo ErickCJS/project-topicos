@@ -18,6 +18,9 @@ use Illuminate\Validation\ValidationException;
 
 class ProgrammingService
 {
+    /** @var array<int, Collection> Date-indexed route snapshots, scoped to this request. */
+    private array $bulkRouteIndexes = [];
+
     public function inspect(array $data, ?Programming $editing = null, ?Collection $prefetchedRoutes = null, bool $includeSuggestions = true): array
     {
         $group = StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->findOrFail($data['staff_group_id']);
@@ -202,13 +205,11 @@ class ProgrammingService
         }
 
         if ($prefetchedRoutes !== null) {
-            $routes = $prefetchedRoutes
-                ->reject(fn (Programming $route) => in_array((int) $route->id, $excludedIds, true)
-                    || ($editing && (int) $route->id === (int) $editing->id))
-                ->values();
-            $routesByDate = $routes->groupBy(fn (Programming $route) => $route->date->toDateString());
+            $cacheKey = spl_object_id($prefetchedRoutes);
+            $routesByDate = $this->bulkRouteIndexes[$cacheKey]
+                ??= $prefetchedRoutes->groupBy(fn (Programming $route) => $route->date->toDateString());
 
-            return $targetDates->mapWithKeys(function (CarbonImmutable $targetDate) use ($routesByDate, $shift) {
+            return $targetDates->mapWithKeys(function (CarbonImmutable $targetDate) use ($routesByDate, $shift, $excludedIds, $editing) {
                 [$targetStart, $targetEnd] = $this->interval($targetDate, $shift);
                 $candidateDates = [
                     $targetDate->subDay()->toDateString(),
@@ -217,7 +218,9 @@ class ProgrammingService
                 ];
                 $candidates = collect($candidateDates)
                     ->flatMap(fn (string $date) => $routesByDate->get($date, collect()))
-                    ->unique('id');
+                    ->unique('id')
+                    ->reject(fn (Programming $route) => in_array((int) $route->id, $excludedIds, true)
+                        || ($editing && (int) $route->id === (int) $editing->id));
 
                 $matches = $candidates->filter(function (Programming $route) use ($targetStart, $targetEnd): bool {
                     if (! $route->shift) {
