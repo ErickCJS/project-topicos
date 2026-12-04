@@ -86,7 +86,7 @@ class ProgrammingController extends Controller
 
         return response()->json([
             'id' => $staffGroup->id, 'name' => $staffGroup->name, 'zone' => $staffGroup->zone->name,
-            'shift' => $staffGroup->shift->name,
+            'shift' => $staffGroup->shift->name, 'shift_id' => $staffGroup->shift_id, 'shifts' => Shift::orderBy('name')->get(['id', 'name', 'start_time', 'end_time']),
             'hours' => substr($staffGroup->shift->start_time, 0, 5).' - '.substr($staffGroup->shift->end_time, 0, 5),
             'vehicle' => $staffGroup->vehicle->name, 'plate' => $staffGroup->vehicle->plate,
             'capacity' => (int) $staffGroup->vehicle->occupats_capacity, 'vehicle_id' => $staffGroup->vehicle_id, 'driver_id' => $staffGroup->driver_id,
@@ -548,6 +548,7 @@ class ProgrammingController extends Controller
     {
         $data = $request->validate([
             'staff_group_id' => ['required', 'integer', 'exists:staff_groups,id'],
+            'shift_id' => ['required', 'integer', 'exists:shifts,id'],
             'driver_id' => $requirePeople ? ['required', 'integer', 'exists:employees,id'] : ['exclude'],
             'helpers' => $requirePeople ? ['present', 'array'] : ['exclude'], 'helpers.*' => ['required', 'integer', 'distinct', 'exists:employees,id'],
             'start_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.today('America/Lima')->toDateString()],
@@ -667,7 +668,7 @@ class ProgrammingController extends Controller
     {
         $group = StaffGroup::with('days')->findOrFail($item['staff_group_id']);
         $workHolidays = Holiday::where('state', true)->whereBetween('date', [$bulk['start_date'], $bulk['end_date']])->get()->pluck('date')->map(fn ($date) => $date->toDateString())->reject(fn ($date) => in_array($date, $bulk['excluded_holidays'], true))->values()->all();
-        return ['staff_group_id'=>$item['staff_group_id'], 'vehicle_id'=>$item['vehicle_id'], 'driver_id'=>$item['driver_id'], 'helpers'=>$item['helpers'], 'start_date'=>$bulk['start_date'], 'end_date'=>$bulk['end_date'], 'days'=>$group->days->pluck('day')->map(fn($day)=>(int)$day)->all(), 'work_holidays'=>$workHolidays, 'notes'=>null, 'programming_id'=>null];
+        return ['staff_group_id'=>$item['staff_group_id'], 'vehicle_id'=>$item['vehicle_id'], 'driver_id'=>$item['driver_id'], 'helpers'=>$item['helpers'], 'start_date'=>$bulk['start_date'], 'end_date'=>$bulk['end_date'], 'days'=>$group->days->pluck('day')->map(fn($day)=>(int)$day)->all(), 'work_holidays'=>$workHolidays, 'notes'=>null, 'programming_id'=>null, 'shift_id'=>$group->shift_id];
     }
 
     private function validatedBulkModification(Request $request, bool $requireIds = true): array
