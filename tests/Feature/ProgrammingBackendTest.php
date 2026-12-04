@@ -12,6 +12,7 @@ use App\Models\admin\Shift;
 use App\Models\admin\StaffGroup;
 use App\Models\admin\Vacation;
 use App\Models\admin\Vehicle;
+use App\Services\ProgrammingService;
 use App\Models\admin\Zone;
 use App\Models\User;
 use Database\Seeders\ReasonSeeder;
@@ -20,6 +21,7 @@ use Database\Seeders\StaffGroupsSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -2239,6 +2241,41 @@ class ProgrammingBackendTest extends TestCase
             'latitude' => $finalLatitude,
             'longitude' => $finalLongitude,
         ]);
+    }
+
+    public function test_unexpected_bulk_check_error_returns_a_request_id_and_logs_the_exception(): void
+    {
+        Log::spy();
+        $this->mock(ProgrammingService::class, function ($mock) {
+            $mock->shouldReceive('routesForBulkPeriod')->once()->andReturn(collect());
+            $mock->shouldReceive('inspect')->once()->andThrow(new \RuntimeException('private exception details'));
+        });
+
+        $response = $this->postJson(route('programming.bulk.check'), [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id],
+            'excluded_holidays' => [],
+            'groups' => [[
+                'staff_group_id' => $this->group->id,
+                'vehicle_id' => $this->group->vehicle_id,
+                'driver_id' => $this->driver->id,
+                'helpers' => [],
+            ]],
+        ])->assertStatus(500)
+            ->assertJsonPath('message', 'Ocurrió un error interno al validar la disponibilidad.')
+            ->assertJsonMissing(['message' => 'private exception details']);
+
+        $requestId = $response->json('request_id');
+        $this->assertMatchesRegularExpression('/^[0-9a-f-]{36}$/i', $requestId);
+        $response->assertHeader('X-Request-ID', $requestId);
+        Log::shouldHaveReceived('error')->once()->withArgs(fn ($message, $context) =>
+            $message === 'Unexpected exception in programming JSON endpoint'
+            && $context['request_id'] === $requestId
+            && $context['operation'] === 'programming.bulk.check'
+            && $context['endpoint'] === '/admin/programming/bulk/check'
+            && $context['exception'] instanceof \RuntimeException
+        );
     }
 
 }

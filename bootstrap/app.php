@@ -3,8 +3,14 @@
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -36,6 +42,63 @@ return Application::configure(basePath: dirname(__DIR__))
         );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $isProgrammingDiagnosticEndpoint = static function (Request $request): bool {
+            $routeName = $request->route()?->getName();
+
+            return in_array($routeName, [
+                'programming.bulk.context',
+                'programming.bulk.check',
+                'programming.bulk.generate',
+            ], true) || ($routeName === 'programming.index' && $request->expectsJson());
+        };
+        $isExpectedClientError = static function (Throwable $exception): bool {
+            if ($exception instanceof ValidationException
+                || $exception instanceof AuthenticationException
+                || $exception instanceof AuthorizationException) {
+                return true;
+            }
+
+            return $exception instanceof HttpExceptionInterface && $exception->getStatusCode() < 500;
+        };
+
+        $exceptions->report(static function (Throwable $exception) use ($isProgrammingDiagnosticEndpoint, $isExpectedClientError) {
+            $request = request();
+            if (! $request instanceof Request || ! $isProgrammingDiagnosticEndpoint($request) || $isExpectedClientError($exception)) {
+                return null;
+            }
+
+            $requestId = $request->attributes->get('programming_request_id') ?? (string) Str::uuid();
+            $request->attributes->set('programming_request_id', $requestId);
+            Log::error('Unexpected exception in programming JSON endpoint', [
+                'request_id' => $requestId,
+                'operation' => $request->route()?->getName(),
+                'endpoint' => $request->getPathInfo(),
+                'method' => $request->method(),
+                'exception' => $exception,
+            ]);
+
+            return false;
+        });
+
+        $exceptions->render(static function (Throwable $exception, Request $request) use ($isProgrammingDiagnosticEndpoint, $isExpectedClientError) {
+            if (! $isProgrammingDiagnosticEndpoint($request) || $isExpectedClientError($exception)) {
+                return null;
+            }
+
+            $requestId = $request->attributes->get('programming_request_id') ?? (string) Str::uuid();
+            $operation = match ($request->route()?->getName()) {
+                'programming.bulk.context' => 'consultar los grupos y recursos',
+                'programming.bulk.check' => 'validar la disponibilidad',
+                'programming.bulk.generate' => 'generar las programaciones',
+                default => 'consultar la lista de programaciones',
+            };
+
+            return response()->json([
+                'message' => 'Ocurrió un error interno al '.$operation.'.',
+                'request_id' => $requestId,
+            ], 500, ['X-Request-ID' => $requestId]);
+        });
+
         // Si el formulario de acceso llega con una sesión/CSRF caducada,
         // volver a emitir el formulario en vez de mostrar la pantalla 419.
         $exceptions->render(function (
