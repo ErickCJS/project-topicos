@@ -89,7 +89,7 @@ class ProgrammingBackendTest extends TestCase
 
     private function data(array $changes = []): array
     {
-        return array_replace(['staff_group_id' => $this->group->id, 'driver_id' => $this->driver->id, 'helpers' => [$this->helper->id],
+        return array_replace(['staff_group_id' => $this->group->id, 'shift_id' => $this->group->shift_id, 'driver_id' => $this->driver->id, 'helpers' => [$this->helper->id],
             'start_date' => '2026-11-02', 'end_date' => '2026-11-08', 'days' => [1, 3, 5, 7], 'notes' => 'Recorrido real', 'programming_id' => null], $changes);
     }
 
@@ -368,6 +368,28 @@ class ProgrammingBackendTest extends TestCase
         $this->travelTo(now()->setDate(2026, 11, 2));
         $this->getJson(route('programming.index'))->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.zone', 'Zona registrada');
         $this->getJson(route('programming.index', ['start_date' => '2026-11-01', 'end_date' => '2026-11-30']))->assertOk()->assertJsonCount(4, 'data');
+    }
+
+    public function test_same_group_and_team_can_be_scheduled_in_a_different_non_overlapping_shift(): void
+    {
+        $this->generate(['start_date' => '2026-11-02', 'end_date' => '2026-11-02', 'days' => [1]]);
+        $evening = Shift::create(['name' => 'Turno tarde', 'start_time' => '15:00', 'end_time' => '22:00']);
+        $payload = $this->data(['shift_id' => $evening->id, 'start_date' => '2026-11-02', 'end_date' => '2026-11-02', 'days' => [1]]);
+        $this->postJson(route('programming.store'), $this->checked($payload))->assertCreated();
+        $this->assertDatabaseCount('programmings', 2);
+        $this->assertSame(2, Programming::where('staff_group_id', $this->group->id)->whereDate('date', '2026-11-02')->count());
+        $this->assertSame(2, DB::table('programming_employees')->where('employee_id', $this->driver->id)->where('date', '2026-11-02')->count());
+        $this->assertSame(2, DB::table('programming_employees')->where('employee_id', $this->helper->id)->where('date', '2026-11-02')->count());
+    }
+
+    public function test_same_group_cannot_be_scheduled_twice_in_the_same_shift_or_overlapping_hours(): void
+    {
+        $this->generate(['start_date' => '2026-11-02', 'end_date' => '2026-11-02', 'days' => [1]]);
+        $sameShift = $this->data(['start_date' => '2026-11-02', 'end_date' => '2026-11-02', 'days' => [1]]);
+        $this->postJson(route('programming.check'), $sameShift)->assertOk()->assertJsonPath('valid', false);
+        $overlap = Shift::create(['name' => 'Turno solapado', 'start_time' => '13:00', 'end_time' => '20:00']);
+        $this->postJson(route('programming.check'), $this->data(['shift_id' => $overlap->id, 'start_date' => '2026-11-02', 'end_date' => '2026-11-02', 'days' => [1]]))
+            ->assertOk()->assertJsonPath('valid', false);
     }
 
     public function test_past_dates_are_rejected_but_today_is_allowed(): void
