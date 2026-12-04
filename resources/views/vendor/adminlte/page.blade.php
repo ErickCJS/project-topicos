@@ -24,6 +24,15 @@
 @push('js')
     <script>window.RSUInitialValidationErrors = @json($errors->getMessages());</script>
     <script src="{{ asset('js/validation-modal.js') }}"></script>
+    <script>
+        window.RSUAuthSessionConfig = {
+            heartbeatUrl: @json(route('session.heartbeat')),
+            loginUrl: @json(route('login')),
+            heartbeatInterval: 5 * 60 * 1000,
+            activityWindow: 10 * 60 * 1000
+        };
+    </script>
+    <script src="{{ asset('js/auth-session.js') }}"></script>
 @endpush
 
 @section('adminlte_css_pre')
