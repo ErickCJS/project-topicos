@@ -106,7 +106,7 @@ class ProgrammingReschedulingService
                 'notes' => $data['notes'] ?? $origin->notes,
                 'snapshot' => $snapshot,
                 'parent_programming_id' => $origin->id,
-                'group_date_key' => $origin->staff_group_id.':'.$data['destination_date'],
+                'group_date_key' => $origin->staff_group_id.':'.$data['destination_date'].':'.$data['shift_id'],
                 'vehicle_date_key' => $data['destination_date'].':'.$data['shift_id'].':'.$vehicle->id,
                 'created_by' => $userId,
             ]);
@@ -198,6 +198,7 @@ class ProgrammingReschedulingService
             ->whereKeyNot($origin->id)
             ->where('staff_group_id', $origin->staff_group_id)
             ->whereDate('date', $date->toDateString())
+            ->where('shift_id', $candidate->id)
             ->where('status', '!=', Programming::STATUS_CANCELLED)
             ->whereNotNull('group_date_key')
             ->first();
