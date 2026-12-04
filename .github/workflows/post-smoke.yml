@@ -86,3 +86,14 @@ jobs:
 
       - name: Validate Laravel application boot
         run: php artisan about --only=environment
+
+      - name: Lint programming validation PHP
+        run: |
+          php -l app/Http/Controllers/admin/ProgrammingController.php
+          php -l app/Services/ProgrammingService.php
+
+      - name: Run bulk programming regression tests
+        env:
+          DB_CONNECTION: sqlite
+          DB_DATABASE: ':memory:'
+        run: vendor/bin/phpunit --configuration phpunit.xml --filter 'test_bulk_check_' tests/Feature/ProgrammingBackendTest.php
