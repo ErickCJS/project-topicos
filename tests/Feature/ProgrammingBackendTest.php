@@ -1118,6 +1118,46 @@ class ProgrammingBackendTest extends TestCase
         $this->assertContains('Falta el conductor asociado.', $reportedGroup['configuration_issues']);
     }
 
+    public function test_bulk_check_detects_existing_resource_reservations_from_the_shared_period_snapshot(): void
+    {
+        $this->generate([
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'days' => [1],
+            'helpers' => [],
+        ]);
+
+        $secondVehicle = $this->alternativeVehicle('Recolector de prueba masiva', 'RSU-MASS', 'MAS-001');
+        $secondGroup = StaffGroup::create([
+            'name' => 'Equipo de validación masiva',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $this->group->shift_id,
+            'vehicle_id' => $secondVehicle->id,
+            'driver_id' => $this->driver->id,
+            'state' => true,
+        ]);
+        $this->copyWorkingDaysTo($secondGroup);
+
+        $response = $this->postJson(route('programming.bulk.check'), [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id],
+            'excluded_holidays' => [],
+            'groups' => [[
+                'staff_group_id' => $secondGroup->id,
+                'vehicle_id' => $secondVehicle->id,
+                'driver_id' => $this->driver->id,
+                'helpers' => [],
+            ]],
+        ])->assertOk()->assertJsonPath('valid', false);
+
+        $issues = collect($response->json('reports.0.errors'));
+        $this->assertTrue($issues->contains(
+            fn (array $issue) => str_contains($issue['reason'], 'Asignación en la misma fecha y turno')
+        ));
+        $this->assertDatabaseCount('programmings', 1);
+    }
+
     public function test_bulk_check_requires_each_group_turn_to_be_selected(): void
     {
         $otherShift = Shift::create(['name' => 'Turno no seleccionado', 'start_time' => '14:00', 'end_time' => '22:00']);
