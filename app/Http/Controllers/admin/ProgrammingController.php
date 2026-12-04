@@ -211,8 +211,25 @@ class ProgrammingController extends Controller
         $totalDates = 0;
 
         foreach ($data['groups'] as $item) {
-            $result = $this->service->inspect($this->bulkItem($data, $item), null, $overlappingRoutes, false);
             $index = count($reports);
+            try {
+                // La validación individual informa el error del grupo actual.
+                // En modo masivo, un grupo incorrecto no debe abortar la consulta
+                // de los demás: se devuelve como conflicto y se continúa.
+                $result = $this->service->inspect($this->bulkItem($data, $item), null, $overlappingRoutes, false);
+            } catch (ValidationException $exception) {
+                $messages = collect($exception->errors())->flatten()->filter()->values();
+                $reports[] = [
+                    'group_id' => $item['staff_group_id'],
+                    'errors' => $messages->map(fn ($message) => [
+                        'reason' => (string) $message,
+                        'dates' => [],
+                    ])->all(),
+                    'warnings' => [],
+                    'dates' => [],
+                ];
+                continue;
+            }
             $warnings = collect($result['omittedDuplicates'])
                 ->map(fn ($date) => ['reason' => 'Ya existe una programación previa', 'dates' => [$date]])
                 ->values()->all();
