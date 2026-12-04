@@ -46,7 +46,11 @@ class VehiclesController extends Controller
                     'brandmodels.name as model',
                     'color.code as color',
                     'vehicletypes.name as type',
-                ]);
+                ])
+                // Mostrar primero los vehículos registrados hace más tiempo.
+                // El ID estabiliza el orden cuando varios se crearon en el mismo instante.
+                ->orderBy('vehicles.created_at', 'asc')
+                ->orderBy('vehicles.id', 'asc');
 
             return DataTables::of($vehicles)
                 ->addColumn('logo', function ($vehicle) {
