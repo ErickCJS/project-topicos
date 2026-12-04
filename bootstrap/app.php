@@ -36,5 +36,17 @@ return Application::configure(basePath: dirname(__DIR__))
         );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        //
+        // Si el formulario de acceso llega con una sesión/CSRF caducada,
+        // volver a emitir el formulario en vez de mostrar la pantalla 419.
+        $exceptions->render(function (
+            \\Illuminate\\Session\\TokenMismatchException $exception,
+            Request $request
+        ) {
+            if ($request->isMethod('POST') && $request->is('login')) {
+                return redirect()->route('login')
+                    ->with('login_csrf_expired', 'El formulario de acceso había caducado. Vuelve a ingresar tus credenciales.');
+            }
+
+            return null;
+        });
     })->create();
