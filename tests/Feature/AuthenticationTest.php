@@ -30,6 +30,24 @@ class AuthenticationTest extends TestCase
         $response->assertRedirect(route('admin.home', absolute: false));
     }
 
+
+    public function test_authenticated_user_can_refresh_the_web_session(): void
+    {
+        $user = User::factory()->create(['is_active' => true]);
+
+        $this->actingAs($user)
+            ->getJson('/session/heartbeat')
+            ->assertOk()
+            ->assertJsonPath('authenticated', true);
+    }
+
+    public function test_web_session_heartbeat_rejects_guests_with_json_401(): void
+    {
+        $this->getJson('/session/heartbeat')
+            ->assertUnauthorized()
+            ->assertJsonPath('message', 'Unauthenticated.');
+    }
+
     public function test_users_can_not_authenticate_with_invalid_password(): void
     {
         $user = User::factory()->create();
