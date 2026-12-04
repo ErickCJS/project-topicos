@@ -18,7 +18,7 @@ $(function () {
     let checking = false, saving = false;
     let holidayRequest = null, holidayRevision = 0, holidaysReady = false;
     let peopleRequest = null, peopleRevision = 0, peopleReady = false;
-    let preferredPeople = {driver: '', helpers: []}, preferredVehicle = '', currentGroupCapacity = 1;
+    let preferredPeople = {driver: '', helpers: []}, preferredVehicle = '', currentGroupCapacity = 1, availableShifts = [];
     let modificationId = null, modificationCurrent = null, modificationHistory = [], modificationOptions = null;
     let adminRouteTimer = null, adminRouteMap = null, adminRouteLine = null;
     let adminRouteStartMarker = null, adminRouteEndMarker = null, adminRouteId = null, adminRouteFetching = false;
@@ -247,8 +247,14 @@ $(function () {
         groupRequest = request('GET','/groups/' + id).done(group => {
             if (String($('#programGroup').val()) !== String(id)) return;
             currentGroupCapacity = Number(group.capacity || 1);
+            availableShifts = group.shifts || [];
+            const shiftSelect = document.getElementById('programShift');
+            shiftSelect.replaceChildren(new Option('Seleccione un turno', ''));
+            availableShifts.forEach(shift => shiftSelect.add(new Option(`${shift.name} (${String(shift.start_time).slice(0,5)} - ${String(shift.end_time).slice(0,5)})`, shift.id)));
+            shiftSelect.value = row ? String(row.shift_id || group.shift_id) : String(group.shift_id);
+            shiftSelect.disabled = false;
             preferredVehicle = row ? row.vehicle_id : group.vehicle_id;
-            $('#programGroupSummary').html([['Grupo',group.name],['Zona',group.zone],['Turno',`${group.shift} (${group.hours})`],['Vehículo del grupo',`${group.vehicle} · ${group.plate}`]].map(([label,value]) => `<div><small>${label}</small><strong>${escape(value)}</strong></div>`).join('')).prop('hidden',false);
+            $('#programGroupSummary').html([['Grupo',group.name],['Zona',group.zone],['Turno base del grupo',`${group.shift} (${group.hours})`],['Vehículo del grupo',`${group.vehicle} · ${group.plate}`]].map(([label,value]) => `<div><small>${label}</small><strong>${escape(value)}</strong></div>`).join('')).prop('hidden',false);
             preferredPeople = {driver: row ? row.driver_id : group.driver_id, helpers: row ? row.helper_ids : group.helpers};
             helpers(group.capacity,row ? row.helper_ids : group.helpers);
             $('.programming-helper-select').prop('disabled', true);
@@ -262,6 +268,7 @@ $(function () {
         }).fail(xhr => {if(xhr.statusText !== 'abort') errors(xhr);}).always(() => $('#validateProgramming').prop('disabled',false));
     }
     $('#programGroup').on('change',function(){loadGroup(this.value);});
+    $('#programShift').on('change',function(){preferredPeople = {driver: $('#programDriver').val() || preferredPeople.driver, helpers: $('.programming-helper-select').map((i, el) => el.value || preferredPeople.helpers[i]).get()}; preferredVehicle = $('#programVehicle').val() || preferredVehicle; loadPeople(); invalidate();});
     $('#programVehicle').on('change',function(){
         if (!peopleReady) return;
         preferredPeople = {driver: $('#programDriver').val(), helpers: $('.programming-helper-select').map((i, element) => element.value).get()};
@@ -276,7 +283,7 @@ $(function () {
         loadHolidays();
     });
     function openForm(row = null) {
-        form.reset(); editing = row ? row.id : null; preferredVehicle = ''; currentGroupCapacity = 1;
+        form.reset(); editing = row ? row.id : null; preferredVehicle = ''; currentGroupCapacity = 1; $('#programShift').prop('disabled',true).empty().append(new Option('Seleccione un grupo primero',''));
         $('#programGroupDaysNote').text('Seleccione un grupo para cargar sus días de trabajo como selección inicial.');
         loadHolidays([]);
         $('#programStart, #programEnd').attr('min',todayInLima());
@@ -290,7 +297,7 @@ $(function () {
     $('#newProgramming').on('click',() => openForm());
     $('#programmingFormModal').on('hidden.bs.modal',() => {if(groupRequest) groupRequest.abort();holidayRevision++;if(holidayRequest) holidayRequest.abort();holidayRequest=null;holidaysReady=false;resetPeople('Seleccione un grupo y un período.');invalidate();});
     function payload() {
-        return {staff_group_id:$('#programGroup').val(),vehicle_id:$('#programVehicle').val(),driver_id:$('#programDriver').val(),helpers:$('.programming-helper-select').map((i,el) => el.value).get().filter(Boolean),
+        return {staff_group_id:$('#programGroup').val(),shift_id:$('#programShift').val(),vehicle_id:$('#programVehicle').val(),driver_id:$('#programDriver').val(),helpers:$('.programming-helper-select').map((i,el) => el.value).get().filter(Boolean),
             start_date:$('#programStart').val(),end_date:$('#programEnd').val(),days:$(form).find('[name="workdays"]:checked').map((i,el) => el.value).get(),notes:$('#programNotes').val(),programming_id:editing,
             work_holidays:$('.programming-work-holiday:checked').map((i,el) => el.value).get()};
     }
