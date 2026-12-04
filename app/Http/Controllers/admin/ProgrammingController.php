@@ -18,6 +18,7 @@ use App\Services\ProgrammingReschedulingService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -194,24 +195,52 @@ class ProgrammingController extends Controller
 
     public function bulkCheck(Request $request)
     {
+        $requestStartedAt = microtime(true);
+        $requestId = (string) ($request->attributes->get('programming_request_id') ?? Str::uuid());
+        Log::info('Bulk availability check started', [
+            'request_id' => $requestId,
+            'endpoint' => $request->getPathInfo(),
+        ]);
+
         $data = $this->validatedBulk($request);
+        Log::info('Bulk availability payload validated', [
+            'request_id' => $requestId,
+            'groups' => count($data['groups']),
+            'selected_shifts' => count($data['selected_shift_ids']),
+            'date_range_days' => CarbonImmutable::parse($data['start_date'])->diffInDays(CarbonImmutable::parse($data['end_date'])) + 1,
+            'elapsed_ms' => (int) round((microtime(true) - $requestStartedAt) * 1000),
+        ]);
         $vehicleIds = array_column($data['groups'], 'vehicle_id');
         $employeeIds = collect($data['groups'])
             ->flatMap(fn ($group) => array_merge([$group['driver_id']], $group['helpers']))
             ->unique()->values()->all();
         // Solo cargar reservas que puedan bloquear alguno de los recursos elegidos.
+        $reservationQueryStartedAt = microtime(true);
         $overlappingRoutes = $this->service->routesForBulkPeriod(
             $data['start_date'],
             $data['end_date'],
             $vehicleIds,
             $employeeIds
         );
+        Log::info('Bulk availability reservations loaded', [
+            'request_id' => $requestId,
+            'candidate_routes' => $overlappingRoutes->count(),
+            'selected_vehicles' => count($vehicleIds),
+            'selected_employees' => count($employeeIds),
+            'elapsed_ms' => (int) round((microtime(true) - $reservationQueryStartedAt) * 1000),
+        ]);
         $reports = [];
         $reservations = [];
         $totalDates = 0;
 
         foreach ($data['groups'] as $item) {
             $index = count($reports);
+            $groupStartedAt = microtime(true);
+            Log::info('Bulk availability group started', [
+                'request_id' => $requestId,
+                'group_id' => $item['staff_group_id'],
+                'index' => $index + 1,
+            ]);
             try {
                 // La validación individual informa el error del grupo actual.
                 // En modo masivo, un grupo incorrecto no debe abortar la consulta
@@ -228,6 +257,12 @@ class ProgrammingController extends Controller
                     'warnings' => [],
                     'dates' => [],
                 ];
+                Log::warning('Bulk availability group rejected by business validation', [
+                    'request_id' => $requestId,
+                    'group_id' => $item['staff_group_id'],
+                    'elapsed_ms' => (int) round((microtime(true) - $groupStartedAt) * 1000),
+                    'errors' => $messages->all(),
+                ]);
                 continue;
             }
             $warnings = collect($result['omittedDuplicates'])
@@ -269,6 +304,14 @@ class ProgrammingController extends Controller
                         ];
                     })->all(),
             );
+
+            Log::info('Bulk availability group inspected', [
+                'request_id' => $requestId,
+                'group_id' => $item['staff_group_id'],
+                'candidate_dates' => count($result['dates']),
+                'issues' => count($result['issues']),
+                'elapsed_ms' => (int) round((microtime(true) - $groupStartedAt) * 1000),
+            ]);
 
             foreach ($result['dates'] as $date) {
                 [$start, $end] = $this->service->interval(CarbonImmutable::parse($date), $shift);
@@ -312,6 +355,13 @@ class ProgrammingController extends Controller
             }
         }
 
+        Log::info('Bulk availability cross-group conflicts analyzed', [
+            'request_id' => $requestId,
+            'groups_processed' => count($reports),
+            'total_candidate_dates' => $totalDates,
+            'elapsed_ms' => (int) round((microtime(true) - $requestStartedAt) * 1000),
+        ]);
+
         $valid = $totalDates > 0 && ! collect($reports)->contains(fn ($report) => count($report['errors']));
         $token = null;
         if ($valid) {
@@ -324,6 +374,14 @@ class ProgrammingController extends Controller
         } else {
             $request->session()->forget('programming.bulk');
         }
+
+        Log::info('Bulk availability check completed', [
+            'request_id' => $requestId,
+            'valid' => $valid,
+            'groups_processed' => count($reports),
+            'candidate_routes' => $overlappingRoutes->count(),
+            'elapsed_ms' => (int) round((microtime(true) - $requestStartedAt) * 1000),
+        ]);
 
         return response()->json([
             'valid' => $valid,
