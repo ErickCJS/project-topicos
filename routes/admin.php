@@ -22,19 +22,24 @@ use App\Http\Controllers\admin\VacationController;
 use App\Http\Controllers\admin\ZoneController;
 use App\Http\Controllers\admin\VehiclesController;
 use App\Http\Controllers\admin\VehicletypeController;
+use App\Http\Middleware\AssignProgrammingRequestId;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [AdminController::class, 'index'])->name('admin.home');
 Route::get('dashboard', [AdminController::class, 'dashboard'])->name('admin.dashboard');
 
-Route::get('programming', [ProgrammingController::class, 'index'])->name('programming.index');
+Route::get('programming', [ProgrammingController::class, 'index'])
+    ->middleware(AssignProgrammingRequestId::class)
+    ->name('programming.index');
 Route::get('programming/holidays', [ProgrammingController::class, 'holidays'])->name('programming.holidays');
 Route::get('programming/people', [ProgrammingController::class, 'people'])->name('programming.people');
 Route::get('programming/groups/{staffGroup}', [ProgrammingController::class, 'group'])->name('programming.group');
 
-Route::post('programming/bulk/context', [ProgrammingController::class, 'bulkContext'])->name('programming.bulk.context');
-Route::post('programming/bulk/check', [ProgrammingController::class, 'bulkCheck'])->name('programming.bulk.check');
-Route::post('programming/bulk/generate', [ProgrammingController::class, 'bulkGenerate'])->name('programming.bulk.generate');
+Route::middleware(AssignProgrammingRequestId::class)->group(function () {
+    Route::post('programming/bulk/context', [ProgrammingController::class, 'bulkContext'])->name('programming.bulk.context');
+    Route::post('programming/bulk/check', [ProgrammingController::class, 'bulkCheck'])->name('programming.bulk.check');
+    Route::post('programming/bulk/generate', [ProgrammingController::class, 'bulkGenerate'])->name('programming.bulk.generate');
+});
 Route::post('programming/bulk/undo', [ProgrammingController::class, 'bulkUndo'])->name('programming.bulk.undo');
 
 Route::post('programming/bulk-modifications/check', [ProgrammingController::class, 'bulkModificationCheck'])->name('programming.bulk-modifications.check');
