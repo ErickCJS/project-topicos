@@ -19,6 +19,12 @@ return Application::configure(basePath: dirname(__DIR__))
         }
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // Render termina HTTPS en su proxy; confiar en sus cabeceras evita
+        // que Laravel interprete la petición pública como HTTP.
+        $middleware->trustProxies(at: '*');
+
+        $middleware->appendToGroup('web', App\\Http\\Middleware\\PreventAuthPageCaching::class);
+
         $middleware->alias([
             'active.user' => App\Http\Middleware\EnsureActiveUser::class,
             'admin.permission' => App\Http\Middleware\AuthorizeAdminRoute::class,
