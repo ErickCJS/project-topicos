@@ -159,7 +159,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const controller = new AbortController();
         requests.set(operation, controller);
         const url = endpoints[operation];
-        const timeoutId = window.setTimeout(() => controller.abort('timeout'), 90000);
+        const timeoutId = window.setTimeout(() => controller.abort('timeout'), 45000);
         try {
             if (!url) {
                 const error = new Error(`Laravel no entregó la URL para ${operation}.`);
@@ -245,7 +245,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (controller.signal.reason === 'timeout') {
                 const message = operation === 'generate'
                     ? 'La confirmación superó 90 segundos y no se recibió respuesta. Antes de reintentar, consulte la tabla de programaciones para comprobar si el lote llegó a registrarse.'
-                    : 'La consulta superó 90 segundos. No se registró ninguna programación. Revise los registros del servidor.';
+                    : 'La consulta superó 45 segundos. No se registró ninguna programación. Revise storage/logs/laravel.log para identificar la última etapa registrada.';
                 const timedOut = new Error(message);
                 Object.assign(timedOut, { operation, url, status: 408 });
                 throw timedOut;
