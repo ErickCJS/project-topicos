@@ -6,8 +6,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const modal = bootstrap.Modal.getOrCreateInstance(modalElement);
     const query = (selector) => document.querySelector(selector);
-    const csrf = document.querySelector('meta[name="csrf-token"]')?.content
+    let csrf = document.querySelector('meta[name="csrf-token"]')?.content
         || document.querySelector('[name="_token"]')?.value;
+
+    function readCsrfToken(html) {
+        const parsed = new DOMParser().parseFromString(html, 'text/html');
+        return parsed.querySelector('meta[name="csrf-token"]')?.content
+            || parsed.querySelector('[name="_token"]')?.value
+            || null;
+    }
+
+    async function refreshCsrfToken() {
+        const response = await fetch(window.location.href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Accept': 'text/html', 'X-Requested-With': 'XMLHttpRequest' },
+        });
+        if (!response.ok || new URL(response.url).pathname.includes('/login')) {
+            throw new Error('La sesión ya no está activa. Inicie sesión nuevamente y vuelva a abrir la programación masiva.');
+        }
+        const html = await response.text();
+        const freshToken = readCsrfToken(html);
+        if (!freshToken) {
+            throw new Error('No se pudo renovar el token de seguridad. Recargue la página e inicie sesión nuevamente.');
+        }
+        csrf = freshToken;
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta) meta.content = freshToken;
+        return freshToken;
+    }
     const elements = {
         start: query('#bulkStart'),
         end: query('#bulkEnd'),
@@ -124,16 +152,38 @@ document.addEventListener('DOMContentLoaded', () => {
         const path = `/admin/programming/bulk/${operation}`;
         const timeoutId = window.setTimeout(() => controller.abort('timeout'), 90000);
         try {
-            const response = await fetch(path, {
+            let response = await fetch(path, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     'Accept': 'application/json',
                     ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+                    'X-Requested-With': 'XMLHttpRequest',
                 },
+                credentials: 'same-origin',
+                cache: 'no-store',
                 body: JSON.stringify(payload),
                 signal: controller.signal,
             });
+            // A page kept open for a long time can carry a stale CSRF token.
+            // Refresh the authenticated page once and retry only this read/check request.
+            if (response.status === 419 && operation !== 'generate') {
+                await refreshCsrfToken();
+                if (version !== contextVersion || controller.signal.aborted) return null;
+                response = await fetch(path, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': csrf,
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    body: JSON.stringify(payload),
+                    signal: controller.signal,
+                });
+            }
             const contentType = response.headers.get('content-type') || '';
             const body = await response.text();
             let data = null;
