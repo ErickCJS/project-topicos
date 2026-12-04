@@ -308,13 +308,11 @@ class ProgrammingController extends Controller
 
         $ids = DB::transaction(function () use ($data, $request) {
             $ids = [];
-            // Reuse one initial route snapshot for the whole batch. New rows are
-            // appended after each group so later groups also see this batch's writes.
-            $overlappingRoutes = $this->service->routesForBulkPeriod($data['start_date'], $data['end_date']);
-
             foreach ($data['groups'] as $item) {
                 $itemData = $this->bulkItem($data, $item);
-                $inspection = $this->service->inspect($itemData, null, $overlappingRoutes, false);
+                // Bulk generation does not need personnel suggestions; save()
+                // still performs a fresh availability check while holding locks.
+                $inspection = $this->service->inspect($itemData, null, null, false);
                 if (! $inspection['dates']) {
                     continue;
                 }
@@ -324,18 +322,9 @@ class ProgrammingController extends Controller
                     (int) $request->user()->id,
                     null,
                     null,
-                    $overlappingRoutes
+                    false
                 );
-                $createdIds = $saved['created_ids'];
-                $ids = array_merge($ids, $createdIds);
-
-                if ($createdIds) {
-                    $newRoutes = Programming::query()
-                        ->with(['shift:id,start_time,end_time', 'employees:id'])
-                        ->whereIn('id', $createdIds)
-                        ->get();
-                    $overlappingRoutes = $overlappingRoutes->concat($newRoutes)->values();
-                }
+                $ids = array_merge($ids, $saved['created_ids']);
             }
 
             return $ids;
