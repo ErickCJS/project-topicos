@@ -18,7 +18,7 @@ use Illuminate\Validation\ValidationException;
 
 class ProgrammingService
 {
-    public function inspect(array $data, ?Programming $editing = null): array
+    public function inspect(array $data, ?Programming $editing = null, ?Collection $prefetchedRoutes = null, bool $includeSuggestions = true): array
     {
         $group = StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->findOrFail($data['staff_group_id']);
         $shift = Shift::findOrFail((int) ($data['shift_id'] ?? $group->shift_id));
@@ -58,7 +58,7 @@ class ProgrammingService
             'includedHolidays' => $includedHolidays, 'holidayRecords' => $holidayRecords] = $this->calendar($data, $group, $editing);
         // Editing checks reservations on the destination even before a holiday is enabled.
         $reservationDates = $editing ? [$data['start_date']] : $dates;
-        $occupiedByDate = $this->overlappingRoutesForDates($reservationDates, $shift, $editing);
+        $occupiedByDate = $this->overlappingRoutesForDates($reservationDates, $shift, $editing, [], $prefetchedRoutes);
         $occupied = $occupiedByDate->flatten(1)->unique('id')->values();
         $authorNames = User::whereIn('id', $occupied->map(fn ($row) => $row->snapshot['holiday_work']['authorized_by'] ?? null)->filter())->pluck('name', 'id');
         $routeContext = fn ($row) => [
@@ -96,7 +96,7 @@ class ProgrammingService
                 'routes' => $occupied->where('vehicle_id', $vehicle->id)->map($routeContext)->values()->all()];
         }
         $suggestions = [];
-        if ($issues && $dates) {
+        if ($includeSuggestions && $issues && $dates) {
             $candidates = Employee::with(['contracts', 'vacations'])->where('status', 'Activo')->whereNotIn('id', $ids)->get();
             foreach (collect($issues)->pluck('employee_id')->filter()->unique() as $id) {
                 $role = (int) $people[$id]->employee_type_id === 1;
@@ -172,8 +172,27 @@ class ProgrammingService
             ->get($date->toDateString(), collect());
     }
 
-    public function overlappingRoutesForDates(array $dates, Shift $shift, ?Programming $editing = null, array $excludedIds = []): Collection
+    /**
+     * Load the existing routes once for a bulk period. The returned collection
+     * is reused while checking each selected staff group.
+     */
+    public function routesForBulkPeriod(string $startDate, string $endDate): Collection
     {
+        return Programming::query()
+            ->with(['shift:id,start_time,end_time', 'employees:id'])
+            ->where('status', '!=', Programming::STATUS_CANCELLED)
+            ->whereDate('date', '>=', CarbonImmutable::parse($startDate)->subDay()->toDateString())
+            ->whereDate('date', '<=', CarbonImmutable::parse($endDate)->addDay()->toDateString())
+            ->get();
+    }
+
+    public function overlappingRoutesForDates(
+        array $dates,
+        Shift $shift,
+        ?Programming $editing = null,
+        array $excludedIds = [],
+        ?Collection $prefetchedRoutes = null
+    ): Collection {
         $targetDates = collect($dates)
             ->map(fn ($date) => CarbonImmutable::parse($date))
             ->sortBy(fn (CarbonImmutable $date) => $date->toDateString())
@@ -181,6 +200,42 @@ class ProgrammingService
         if ($targetDates->isEmpty()) {
             return collect();
         }
+
+        if ($prefetchedRoutes !== null) {
+            $routes = $prefetchedRoutes
+                ->reject(fn (Programming $route) => in_array((int) $route->id, $excludedIds, true)
+                    || ($editing && (int) $route->id === (int) $editing->id))
+                ->values();
+            $routesByDate = $routes->groupBy(fn (Programming $route) => $route->date->toDateString());
+
+            return $targetDates->mapWithKeys(function (CarbonImmutable $targetDate) use ($routesByDate, $shift) {
+                [$targetStart, $targetEnd] = $this->interval($targetDate, $shift);
+                $candidateDates = [
+                    $targetDate->subDay()->toDateString(),
+                    $targetDate->toDateString(),
+                    $targetDate->addDay()->toDateString(),
+                ];
+                $candidates = collect($candidateDates)
+                    ->flatMap(fn (string $date) => $routesByDate->get($date, collect()))
+                    ->unique('id');
+
+                $matches = $candidates->filter(function (Programming $route) use ($targetStart, $targetEnd): bool {
+                    if (! $route->shift) {
+                        return false;
+                    }
+
+                    [$routeStart, $routeEnd] = $this->interval(
+                        CarbonImmutable::parse($route->date->toDateString()),
+                        $route->shift
+                    );
+
+                    return $routeStart < $targetEnd && $targetStart < $routeEnd;
+                })->values();
+
+                return [$targetDate->toDateString() => $matches];
+            });
+        }
+
         $firstDate = $targetDates->first();
         $lastDate = $targetDates->last();
         $routes = Programming::query()
@@ -282,10 +337,10 @@ class ProgrammingService
         return hash('sha256', json_encode($group->toArray(), JSON_THROW_ON_ERROR));
     }
 
-    public function save(array $data, int $userId, ?Programming $editing = null, ?string $groupFingerprint = null): array
+    public function save(array $data, int $userId, ?Programming $editing = null, ?string $groupFingerprint = null, ?Collection $prefetchedRoutes = null): array
     {
         try {
-            return DB::transaction(function () use ($data, $userId, $editing, $groupFingerprint) {
+            return DB::transaction(function () use ($data, $userId, $editing, $groupFingerprint, $prefetchedRoutes) {
                 // Serialize shared resources; unique reservation keys are a second concurrency guard.
                 StaffGroup::whereKey($data['staff_group_id'])->lockForUpdate()->firstOrFail();
                 if ($editing) {
@@ -294,7 +349,7 @@ class ProgrammingService
                 $group = StaffGroup::findOrFail($data['staff_group_id']);
                 Vehicle::whereKey((int) ($data['vehicle_id'] ?? $group->vehicle_id))->lockForUpdate()->firstOrFail();
                 Employee::whereIn('id', array_merge([$data['driver_id']], $data['helpers'] ?? []))->orderBy('id')->lockForUpdate()->get();
-                $result = $this->inspect($data, $editing);
+                $result = $this->inspect($data, $editing, $prefetchedRoutes, false);
                 if ($groupFingerprint && ! hash_equals($groupFingerprint, $this->groupFingerprint($result['group']))) {
                     $this->reject('La configuración del grupo cambió. Seleccione el grupo y valide nuevamente.');
                 }
