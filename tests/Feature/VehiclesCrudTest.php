@@ -257,6 +257,34 @@ class VehiclesCrudTest extends TestCase
         $this->assertSame(1, DB::table('vehicle_images')->where('vehicle_id', $vehicleId)->where('profile', 1)->count());
     }
 
+    public function test_vehicle_table_lists_oldest_registered_vehicles_first(): void
+    {
+        $vehicles = [
+            ['code' => 'VEH-OLD', 'name' => 'Vehículo más antiguo', 'plate' => 'OLD-001', 'created_at' => '2024-01-10 08:00:00'],
+            ['code' => 'VEH-MID', 'name' => 'Vehículo intermedio', 'plate' => 'MID-001', 'created_at' => '2025-06-15 10:30:00'],
+            ['code' => 'VEH-NEW', 'name' => 'Vehículo más reciente', 'plate' => 'NEW-001', 'created_at' => '2026-11-20 14:45:00'],
+        ];
+
+        foreach ($vehicles as $vehicle) {
+            DB::table('vehicles')->insert(array_merge($this->vehicleData(), [
+                'code' => $vehicle['code'],
+                'name' => $vehicle['name'],
+                'plate' => $vehicle['plate'],
+                'created_at' => $vehicle['created_at'],
+                'updated_at' => $vehicle['created_at'],
+            ]));
+        }
+
+        $response = $this->withHeaders(['X-Requested-With' => 'XMLHttpRequest'])
+            ->get(route('vehicles.index', ['draw' => 1, 'start' => 0, 'length' => 10]))
+            ->assertOk();
+
+        $this->assertSame(
+            ['VEH-OLD', 'VEH-MID', 'VEH-NEW'],
+            collect($response->json('data'))->pluck('code')->all()
+        );
+    }
+
     private function createVehicle(): int
     {
         return DB::table('vehicles')->insertGetId(array_merge($this->vehicleData(), [
