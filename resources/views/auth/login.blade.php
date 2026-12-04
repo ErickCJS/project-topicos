@@ -39,6 +39,12 @@
                         Por favor, ingrese sus credenciales para acceder al sistema administrativo.
                     </p>
 
+                    @if (request()->boolean('expired'))
+                        <div role="alert" style="margin-bottom: 18px; padding: 12px 14px; border: 1px solid #f1d49a; border-radius: 8px; background: #fff8e8; color: #805b16; font-size: 13px; line-height: 1.5;">
+                            Tu sesión ha caducado o dejó de ser válida. Inicia sesión nuevamente para continuar.
+                        </div>
+                    @endif
+
                     <form method="POST" action="{{ route('login') }}">
                         @csrf
 
