@@ -1,0 +1,68 @@
+name: Laravel POST smoke tests
+
+on:
+  push:
+    branches: [deploy]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  post-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, bcmath, pdo_sqlite, sqlite3, gd, zip, exif
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --no-interaction --prefer-dist
+
+      - name: Configure isolated test database
+        run: |
+          touch database/ci.sqlite
+          {
+            echo "APP_ENV=production"
+            echo "APP_DEBUG=false"
+            echo "APP_URL=http://127.0.0.1:8000"
+            echo "APP_KEY="
+            echo "DB_CONNECTION=sqlite"
+            echo "DB_DATABASE=$GITHUB_WORKSPACE/database/ci.sqlite"
+            echo "SESSION_DRIVER=file"
+            echo "SESSION_LIFETIME=120"
+            echo "SESSION_SECURE_COOKIE=false"
+            echo "CACHE_STORE=file"
+            echo "QUEUE_CONNECTION=sync"
+            echo "LOG_CHANNEL=stderr"
+          } >> "$GITHUB_ENV"
+          php artisan key:generate --force
+          php artisan config:clear
+          php artisan migrate --force
+
+      - name: Create temporary CI user
+        run: |
+          php artisan tinker --execute="\\App\\Models\\User::factory()->create(['email' => 'ci-login@example.test', 'password' => 'ci-password-123', 'is_active' => true, 'is_admin' => false]);"
+
+      - name: Start Laravel HTTP server
+        run: |
+          nohup php artisan serve --host=127.0.0.1 --port=8000 > /tmp/laravel-ci.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8000/login >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          cat /tmp/laravel-ci.log
+          exit 1
+
+      - name: Verify real HTTP GET and POST with CSRF/session cookies
+        run: bash scripts/ci-auth-post-smoke.sh
+
+      - name: Run Laravel feature tests
+        run: php artisan test
