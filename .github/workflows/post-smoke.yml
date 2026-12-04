@@ -82,5 +82,5 @@ jobs:
       - name: Verify real HTTP GET and POST with CSRF/session cookies
         run: bash scripts/ci-auth-post-smoke.sh
 
-      - name: Run Laravel feature tests
-        run: php artisan test
+      - name: Run Laravel feature tests (SQLite in memory)
+        run: DB_CONNECTION=sqlite DB_DATABASE=:memory: php artisan test
