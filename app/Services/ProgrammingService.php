@@ -179,13 +179,33 @@ class ProgrammingService
      * Load the existing routes once for a bulk period. The returned collection
      * is reused while checking each selected staff group.
      */
-    public function routesForBulkPeriod(string $startDate, string $endDate): Collection
-    {
+    public function routesForBulkPeriod(
+        string $startDate,
+        string $endDate,
+        array $vehicleIds = [],
+        array $employeeIds = []
+    ): Collection {
+        $vehicleIds = array_values(array_unique(array_map('intval', $vehicleIds)));
+        $employeeIds = array_values(array_unique(array_map('intval', $employeeIds)));
+
+        if (! $vehicleIds && ! $employeeIds) {
+            return collect();
+        }
+
         return Programming::query()
             ->with(['shift:id,start_time,end_time', 'employees:id'])
             ->where('status', '!=', Programming::STATUS_CANCELLED)
             ->whereDate('date', '>=', CarbonImmutable::parse($startDate)->subDay()->toDateString())
             ->whereDate('date', '<=', CarbonImmutable::parse($endDate)->addDay()->toDateString())
+            ->where(function ($query) use ($vehicleIds, $employeeIds) {
+                if ($vehicleIds) {
+                    $query->whereIn('vehicle_id', $vehicleIds);
+                }
+                if ($employeeIds) {
+                    $method = $vehicleIds ? 'orWhereHas' : 'whereHas';
+                    $query->{$method}('employees', fn ($employees) => $employees->whereIn('employees.id', $employeeIds));
+                }
+            })
             ->get();
     }
 
