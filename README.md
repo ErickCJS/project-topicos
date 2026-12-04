@@ -7,12 +7,16 @@ Aplicación web para la gestión de personal, vehículos y operaciones del servi
 - Laravel 12 y PHP 8.3.
 - MySQL.
 - Blade, JavaScript y Tailwind CSS.
-- Docker para la construcción y despliegue de la aplicación web.
+- Docker para construir y ejecutar la aplicación web.
+- Render como plataforma de despliegue.
 
-## Documentación
+## Instalación y despliegue
 
-- [Guía de despliegue de la aplicación web en Render](docs/deployment/web-render.md).
-- La guía de despliegue móvil Flutter se incorporará en una siguiente actualización.
+La aplicación web se publica en Render utilizando el `Dockerfile` ubicado en la raíz del repositorio y una base de datos MySQL externa.
+
+Consulta la guía paso a paso:
+
+- [Instalación y despliegue de SGRS JLO en Render](docs/deployment/web-render.md).
 
 ## Repositorio
 
