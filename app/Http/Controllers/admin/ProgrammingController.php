@@ -195,7 +195,17 @@ class ProgrammingController extends Controller
     public function bulkCheck(Request $request)
     {
         $data = $this->validatedBulk($request);
-        $overlappingRoutes = $this->service->routesForBulkPeriod($data['start_date'], $data['end_date']);
+        $vehicleIds = array_column($data['groups'], 'vehicle_id');
+        $employeeIds = collect($data['groups'])
+            ->flatMap(fn ($group) => array_merge([$group['driver_id']], $group['helpers']))
+            ->unique()->values()->all();
+        // Solo cargar reservas que puedan bloquear alguno de los recursos elegidos.
+        $overlappingRoutes = $this->service->routesForBulkPeriod(
+            $data['start_date'],
+            $data['end_date'],
+            $vehicleIds,
+            $employeeIds
+        );
         $reports = [];
         $reservations = [];
         $totalDates = 0;
