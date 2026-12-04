@@ -28,8 +28,22 @@ jobs:
 
       - name: Configure isolated test database
         run: |
-          touch database/ci.sqlite
-          cp .env.example .env
+          touch "$GITHUB_WORKSPACE/database/ci.sqlite"
+          cat > .env <<EOF
+          APP_NAME=Laravel
+          APP_ENV=testing
+          APP_KEY=
+          APP_DEBUG=true
+          APP_URL=http://127.0.0.1:8000
+          DB_CONNECTION=sqlite
+          DB_DATABASE=$GITHUB_WORKSPACE/database/ci.sqlite
+          SESSION_DRIVER=file
+          SESSION_LIFETIME=120
+          SESSION_SECURE_COOKIE=false
+          CACHE_STORE=file
+          QUEUE_CONNECTION=sync
+          LOG_CHANNEL=stderr
+          EOF
           {
             echo "APP_ENV=testing"
             echo "APP_DEBUG=true"
@@ -43,9 +57,13 @@ jobs:
             echo "QUEUE_CONNECTION=sync"
             echo "LOG_CHANNEL=stderr"
           } >> "$GITHUB_ENV"
+          export APP_ENV=testing APP_DEBUG=true APP_URL=http://127.0.0.1:8000
+          export DB_CONNECTION=sqlite DB_DATABASE="$GITHUB_WORKSPACE/database/ci.sqlite"
+          export SESSION_DRIVER=file SESSION_LIFETIME=120 SESSION_SECURE_COOKIE=false
+          export CACHE_STORE=file QUEUE_CONNECTION=sync LOG_CHANNEL=stderr
           php artisan key:generate --force
           php artisan config:clear
-          php artisan migrate --force
+          php artisan migrate:fresh --force
 
       - name: Create temporary CI user
         run: |
