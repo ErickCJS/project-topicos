@@ -24,7 +24,10 @@ class ProgrammingService
     public function inspect(array $data, ?Programming $editing = null, ?Collection $prefetchedRoutes = null, bool $includeSuggestions = true): array
     {
         $group = StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->findOrFail($data['staff_group_id']);
-        $shift = Shift::findOrFail((int) ($data['shift_id'] ?? $group->shift_id));
+        $shiftId = (int) ($data['shift_id'] ?? $group->shift_id);
+        $shift = (int) $group->shift_id === $shiftId && $group->shift
+            ? $group->shift
+            : Shift::findOrFail($shiftId);
         if (! $group->state) {
             $this->reject('El grupo seleccionado está inactivo.');
         }
@@ -42,7 +45,10 @@ class ProgrammingService
         if (count(array_unique($ids)) !== count($ids)) {
             $this->reject('Una persona no puede ocupar dos plazas del mismo equipo.');
         }
-        $vehicle = Vehicle::findOrFail((int) ($data['vehicle_id'] ?? $group->vehicle_id));
+        $vehicleId = (int) ($data['vehicle_id'] ?? $group->vehicle_id);
+        $vehicle = (int) $group->vehicle_id === $vehicleId && $group->vehicle
+            ? $group->vehicle
+            : Vehicle::findOrFail($vehicleId);
         if (count($ids) > (int) $vehicle->occupats_capacity) {
             $this->reject('El equipo supera la capacidad de ocupantes del vehículo.');
         }
@@ -69,7 +75,10 @@ class ProgrammingService
 
             return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
         };
-        $authorNames = User::whereIn('id', $occupied->map($authorizedById)->filter()->unique()->values())->pluck('name', 'id');
+        $authorizedByIds = $occupied->map($authorizedById)->filter()->unique()->values();
+        $authorNames = $authorizedByIds->isEmpty()
+            ? collect()
+            : User::whereIn('id', $authorizedByIds)->pluck('name', 'id');
         $routeContext = function (Programming $route) use ($authorNames, $authorizedById): array {
             $snapshot = is_array($route->snapshot) ? $route->snapshot : [];
             $holidayWork = data_get($snapshot, 'holiday_work');
