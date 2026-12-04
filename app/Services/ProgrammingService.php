@@ -21,6 +21,7 @@ class ProgrammingService
     public function inspect(array $data, ?Programming $editing = null): array
     {
         $group = StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->findOrFail($data['staff_group_id']);
+        $shift = Shift::findOrFail((int) ($data['shift_id'] ?? $group->shift_id));
         if (! $group->state) {
             $this->reject('El grupo seleccionado está inactivo.');
         }
@@ -57,7 +58,7 @@ class ProgrammingService
             'includedHolidays' => $includedHolidays, 'holidayRecords' => $holidayRecords] = $this->calendar($data, $group, $editing);
         // Editing checks reservations on the destination even before a holiday is enabled.
         $reservationDates = $editing ? [$data['start_date']] : $dates;
-        $occupiedByDate = $this->overlappingRoutesForDates($reservationDates, $group->shift, $editing);
+        $occupiedByDate = $this->overlappingRoutesForDates($reservationDates, $shift, $editing);
         $occupied = $occupiedByDate->flatten(1)->unique('id')->values();
         $authorNames = User::whereIn('id', $occupied->map(fn ($row) => $row->snapshot['holiday_work']['authorized_by'] ?? null)->filter())->pluck('name', 'id');
         $routeContext = fn ($row) => [
@@ -127,8 +128,9 @@ class ProgrammingService
             || ! in_array(CarbonImmutable::parse($data['start_date'])->dayOfWeekIso, array_map('intval', $data['days']), true))) {
             $this->reject('Seleccione una fecha y día válidos para modificar el recorrido pendiente.');
         }
+        $shift = Shift::findOrFail((int) ($data['shift_id'] ?? $group->shift_id));
         $dates = $this->calendar($data, $group, $editing)['dates'];
-        $occupiedByDate = $this->overlappingRoutesForDates($dates, $group->shift, $editing);
+        $occupiedByDate = $this->overlappingRoutesForDates($dates, $shift, $editing);
         $people = Employee::with(['contracts', 'vacations'])->where('status', 'Activo')
             ->orderBy('last_name')->orderBy('first_name')->get()
             ->filter(function ($person) use ($dates, $occupiedByDate) {
@@ -228,7 +230,8 @@ class ProgrammingService
         }
         $duplicates = Programming::where('staff_group_id', $group->id)->where('status', '!=', 'Anulado')
             ->when($editing, fn ($query) => $query->whereKeyNot($editing->id))
-            ->whereDate('date', '>=', $data['start_date'])->whereDate('date', '<=', $data['end_date'])->pluck('date')
+            ->whereDate('date', '>=', $data['start_date'])->where('shift_id', (int) ($data['shift_id'] ?? $group->shift_id))
+            ->whereDate('date', '<=', $data['end_date'])->pluck('date')
             ->map(fn ($date) => substr((string) $date, 0, 10))->all();
         $dates = [];
         $omittedHolidays = [];
@@ -303,7 +306,7 @@ class ProgrammingService
                 }
                 $snapshot = [
                     'group' => $result['group']->name, 'zone' => $result['group']->zone->name,
-                    'shift' => $result['group']->shift->name, 'hours' => substr($result['group']->shift->start_time, 0, 5).' - '.substr($result['group']->shift->end_time, 0, 5),
+                    'shift' => Shift::findOrFail((int) ($data['shift_id'] ?? $result['group']->shift_id))->name, 'hours' => substr(Shift::findOrFail((int) ($data['shift_id'] ?? $result['group']->shift_id))->start_time, 0, 5).' - '.substr(Shift::findOrFail((int) ($data['shift_id'] ?? $result['group']->shift_id))->end_time, 0, 5),
                     'vehicle' => $result['vehicle']->name, 'plate' => $result['vehicle']->plate,
                     'driver' => $this->name($result['people'][$data['driver_id']]),
                     'helpers' => collect($data['helpers'] ?? [])->map(fn ($id) => $this->name($result['people'][$id]))->values()->all(),
@@ -314,7 +317,7 @@ class ProgrammingService
                 $hasProgrammingChanges = $editing && (
                     (int) $editing->staff_group_id !== (int) $group->id
                     || $editing->date->toDateString() !== $data['start_date']
-                    || (int) $editing->shift_id !== (int) $group->shift_id
+                    || (int) $editing->shift_id !== (int) ($data['shift_id'] ?? $group->shift_id)
                     || (int) $editing->vehicle_id !== (int) $result['vehicle']->id
                     || (int) $editing->driver_id !== (int) $data['driver_id']
                     || $previousHelperIds !== $nextHelperIds
@@ -331,10 +334,10 @@ class ProgrammingService
                     $row = $editing ?? new Programming;
                     $before = $editing ? $row->toArray() : null;
                     $row->fill([
-                        'staff_group_id' => $group->id, 'zone_id' => $group->zone_id, 'shift_id' => $group->shift_id,
+                        'staff_group_id' => $group->id, 'zone_id' => $group->zone_id, 'shift_id' => (int) ($data['shift_id'] ?? $group->shift_id),
                         'vehicle_id' => $result['vehicle']->id, 'driver_id' => $data['driver_id'], 'date' => $date,
                         'notes' => $data['notes'] ?? null, 'snapshot' => $dailySnapshot,
-                        'group_date_key' => $group->id.':'.$date, 'vehicle_date_key' => $date.':'.$group->shift_id.':'.$result['vehicle']->id,
+                        'group_date_key' => $group->id.':'.$date.':'.(int) ($data['shift_id'] ?? $group->shift_id), 'vehicle_date_key' => $date.':'.(int) ($data['shift_id'] ?? $group->shift_id).':'.$result['vehicle']->id,
                     ]);
                     if ($hasProgrammingChanges) {
                         $row->status = Programming::STATUS_RESCHEDULED;
@@ -346,13 +349,13 @@ class ProgrammingService
                     $row->employees()->detach();
                     $assignments = [];
                     foreach (array_merge([$data['driver_id']], $data['helpers'] ?? []) as $id) {
-                        $assignments[$id] = ['date' => $date, 'shift_id' => $group->shift_id, 'role' => (int) $id === (int) $data['driver_id'] ? 'driver' : 'helper'];
+                        $assignments[$id] = ['date' => $date, 'shift_id' => (int) ($data['shift_id'] ?? $group->shift_id), 'role' => (int) $id === (int) $data['driver_id'] ? 'driver' : 'helper'];
                     }
                     $row->employees()->attach($assignments);
                     $row->changes()->create(['user_id' => $userId, 'action' => $editing ? 'Modificación' : 'Creación', 'before' => $before, 'after' => $row->toArray()]);
                 }
 
-                return ['created' => count($result['dates']), 'created_ids' => Programming::where('created_by', $userId)->whereIn('group_date_key', collect($result['dates'])->map(fn ($date) => $group->id.':'.$date))->pluck('id')->all(), 'omitted_holidays' => $result['omittedHolidays'], 'omitted_duplicates' => $result['omittedDuplicates'], 'included_holidays' => $result['includedHolidays']];
+                return ['created' => count($result['dates']), 'created_ids' => Programming::where('created_by', $userId)->whereIn('group_date_key', collect($result['dates'])->map(fn ($date) => $group->id.':'.$date.':'.(int) ($data['shift_id'] ?? $group->shift_id)))->pluck('id')->all(), 'omitted_holidays' => $result['omittedHolidays'], 'omitted_duplicates' => $result['omittedDuplicates'], 'included_holidays' => $result['includedHolidays']];
             }, 3);
         } catch (QueryException $exception) {
             if (in_array((string) $exception->getCode(), ['23000', '23505'], true)) {
