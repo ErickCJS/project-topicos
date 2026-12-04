@@ -42,6 +42,11 @@ class ProgrammingInterfaceTest extends TestCase
             ->assertSee('Validar disponibilidad')
             ->assertSee('Feriados del período')
             ->assertSee('programHolidayOptions')
+            ->assertSee('data-bulk-context-url="'.route('programming.bulk.context').'"', false)
+            ->assertSee('data-bulk-check-url="'.route('programming.bulk.check').'"', false)
+            ->assertSee('data-bulk-generate-url="'.route('programming.bulk.generate').'"', false)
+            ->assertSee('bulk-programming.js?v='.filemtime(public_path('js/bulk-programming.js')))
+            ->assertSee('programming.js?v='.filemtime(public_path('js/programming.js')))
             ->assertSee('js/programming.js')
             ->assertSee('css/programming.css');
     }
