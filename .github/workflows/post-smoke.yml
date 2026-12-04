@@ -29,11 +29,11 @@ jobs:
       - name: Configure isolated test database
         run: |
           touch database/ci.sqlite
+          cp .env.example .env
           {
-            echo "APP_ENV=production"
-            echo "APP_DEBUG=false"
+            echo "APP_ENV=testing"
+            echo "APP_DEBUG=true"
             echo "APP_URL=http://127.0.0.1:8000"
-            echo "APP_KEY="
             echo "DB_CONNECTION=sqlite"
             echo "DB_DATABASE=$GITHUB_WORKSPACE/database/ci.sqlite"
             echo "SESSION_DRIVER=file"
