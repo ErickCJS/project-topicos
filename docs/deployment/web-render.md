@@ -248,7 +248,7 @@ $tipo = \\App\\Models\\UserType::firstOrCreate(
 ]);
 ```
 
-El modelo de usuario aplica el hash de la contraseña automáticamente. El DNI debe ser válido y no estar registrado previamente. Utilizar una contraseña única y privada; no incluirla en este documento ni en el repositorio.
+El modelo de usuario aplica el hash de la contraseña automáticamente. El DNI debe cumplir las restricciones de la base de datos y no estar registrado previamente. Utilizar una contraseña única y privada; no incluirla en este documento ni en el repositorio.
 
 La Shell de Render no está disponible en los servicios Free. Para ejecutar estos comandos se necesita un plan compatible con Shell o un entorno administrativo seguro que pueda conectarse a la base de datos de producción. No crear rutas web temporales para registrar al administrador.
 
