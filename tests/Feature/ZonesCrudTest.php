@@ -68,7 +68,8 @@ class ZonesCrudTest extends TestCase
             ->assertJsonPath('data.0.department', 'Lima')
             ->assertJsonPath('data.0.province', 'Lima')
             ->assertJsonPath('data.0.district', 'Lima')
-            ->assertJsonPath('data.0.perimeter_status', 'Definido');
+            ->assertJsonPath('data.0.perimeter_status', 'Definido')
+            ->assertJsonMissingPath('data.0.perimeter');
         $this->assertStringContainsString('btnVer', (string) $listing->json('data.0.actions'));
         $this->assertStringContainsString('btnEditar', (string) $listing->json('data.0.actions'));
         $this->assertStringContainsString('btnEliminar', (string) $listing->json('data.0.actions'));
