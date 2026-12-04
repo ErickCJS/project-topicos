@@ -28,6 +28,9 @@ class ProgrammingController extends Controller
 {
     private const MINIMUM_ROUTE_MOVEMENT_METERS = 15.0;
 
+    /** Reference collections loaded once by validatedBulk() for the current request. */
+    private array $bulkValidationReferences = [];
+
     public function __construct(private ProgrammingService $service, private ProgrammingModificationService $modificationService, private BulkProgrammingModificationService $bulkModificationService, private ProgrammingReschedulingService $reschedulingService) {}
 
     public function index(Request $request)
@@ -229,6 +232,22 @@ class ProgrammingController extends Controller
             'selected_employees' => count($employeeIds),
             'elapsed_ms' => (int) round((microtime(true) - $reservationQueryStartedAt) * 1000),
         ]);
+        $contextStartedAt = microtime(true);
+        $bulkContext = $this->service->prepareBulkInspectionContext(
+            $data,
+            $overlappingRoutes,
+            $this->bulkValidationReferences
+        );
+        Log::info('Bulk shared inspection context prepared', [
+            'request_id' => $requestId,
+            'groups' => $bulkContext['groups']->count(),
+            'vehicles' => $bulkContext['vehicles']->count(),
+            'employees' => $bulkContext['people']->count(),
+            'holidays' => $bulkContext['holidayRecords']->count(),
+            'duplicate_rows' => $bulkContext['duplicatesByGroupShift']->flatten(1)->count(),
+            'elapsed_ms' => (int) round((microtime(true) - $contextStartedAt) * 1000),
+        ]);
+
         $reports = [];
         $reservations = [];
         $totalDates = 0;
@@ -245,7 +264,13 @@ class ProgrammingController extends Controller
                 // La validación individual informa el error del grupo actual.
                 // En modo masivo, un grupo incorrecto no debe abortar la consulta
                 // de los demás: se devuelve como conflicto y se continúa.
-                $result = $this->service->inspect($this->bulkItem($data, $item), null, $overlappingRoutes, false);
+                $result = $this->service->inspect(
+                    $this->bulkItem($data, $item, $bulkContext),
+                    null,
+                    $overlappingRoutes,
+                    false,
+                    $bulkContext
+                );
             } catch (ValidationException $exception) {
                 $messages = collect($exception->errors())->flatten()->filter()->values();
                 $reports[] = [
@@ -950,10 +975,12 @@ class ProgrammingController extends Controller
         $availableShifts = Shift::query()->whereIn('id', $shiftIds)
             ->when($statusColumn, fn ($query) => $query->where($statusColumn, true))
             ->pluck('id')->map(fn ($id) => (int) $id)->all();
-        $groups = StaffGroup::with(['zone', 'shift', 'days'])
+        $groups = StaffGroup::with(['zone', 'shift', 'vehicle', 'days'])
             ->whereIn('id', $groupIds)->get()->keyBy('id');
         $vehicles = Vehicle::whereIn('id', $vehicleIds)->get()->keyBy('id');
-        $people = Employee::whereIn('id', $employeeIds)->get()->keyBy('id');
+        $people = Employee::with(['contracts', 'vacations'])
+            ->whereIn('id', $employeeIds)->get()->keyBy('id');
+        $this->bulkValidationReferences = compact('groups', 'vehicles', 'people');
 
         Log::info('Bulk reference records loaded', [
             'request_id' => $request->attributes->get('programming_request_id'),
@@ -1041,11 +1068,33 @@ class ProgrammingController extends Controller
 
         return $data;
     }
-    private function bulkItem(array $bulk, array $item): array
+    private function bulkItem(array $bulk, array $item, ?array $bulkContext = null): array
     {
-        $group = StaffGroup::with('days')->findOrFail($item['staff_group_id']);
-        $workHolidays = Holiday::where('state', true)->whereBetween('date', [$bulk['start_date'], $bulk['end_date']])->get()->pluck('date')->map(fn ($date) => $date->toDateString())->reject(fn ($date) => in_array($date, $bulk['excluded_holidays'], true))->values()->all();
-        return ['staff_group_id'=>$item['staff_group_id'], 'vehicle_id'=>$item['vehicle_id'], 'driver_id'=>$item['driver_id'], 'helpers'=>$item['helpers'], 'start_date'=>$bulk['start_date'], 'end_date'=>$bulk['end_date'], 'days'=>$group->days->pluck('day')->map(fn($day)=>(int)$day)->all(), 'work_holidays'=>$workHolidays, 'notes'=>null, 'programming_id'=>null, 'shift_id'=>$group->shift_id];
+        $group = $bulkContext
+            ? $bulkContext['groups']->get((int) $item['staff_group_id'])
+            : null;
+        $group ??= StaffGroup::with('days')->findOrFail($item['staff_group_id']);
+
+        $holidayRecords = $bulkContext['holidayRecords']
+            ?? Holiday::where('state', true)->whereBetween('date', [$bulk['start_date'], $bulk['end_date']])->get();
+        $workHolidays = $holidayRecords->pluck('date')
+            ->map(fn ($date) => $date->toDateString())
+            ->reject(fn ($date) => in_array($date, $bulk['excluded_holidays'], true))
+            ->values()->all();
+
+        return [
+            'staff_group_id' => $item['staff_group_id'],
+            'vehicle_id' => $item['vehicle_id'],
+            'driver_id' => $item['driver_id'],
+            'helpers' => $item['helpers'],
+            'start_date' => $bulk['start_date'],
+            'end_date' => $bulk['end_date'],
+            'days' => $group->days->pluck('day')->map(fn ($day) => (int) $day)->all(),
+            'work_holidays' => $workHolidays,
+            'notes' => null,
+            'programming_id' => null,
+            'shift_id' => $group->shift_id,
+        ];
     }
 
     private function validatedBulkModification(Request $request, bool $requireIds = true): array
