@@ -245,25 +245,35 @@ class ProgrammingController extends Controller
 
             foreach ($result['dates'] as $date) {
                 [$start, $end] = $this->service->interval(CarbonImmutable::parse($date), $shift);
-                foreach ($resources as $resource) {
-                    foreach ($reservations[$resource['key']] ?? [] as $reserved) {
-                        if ($start >= $reserved['end'] || $reserved['start'] >= $end) {
-                            continue;
-                        }
+                $comparisonDates = [
+                    CarbonImmutable::parse($date)->subDay()->toDateString(),
+                    $date,
+                    CarbonImmutable::parse($date)->addDay()->toDateString(),
+                ];
 
-                        $reports[$index]['errors'][] = [
-                            'reason' => $resource['type'].' '.$resource['name'].' también está asignado al grupo '.$reserved['group'],
-                            'dates' => [$date],
-                            'routes' => [['group' => $reserved['group'], 'shift' => $reserved['shift']]],
-                        ];
-                        $reports[$reserved['index']]['errors'][] = [
-                            'reason' => $resource['type'].' '.$resource['name'].' también está asignado al grupo '.$result['group']->name,
-                            'dates' => [$reserved['date']],
-                            'routes' => [['group' => $result['group']->name, 'shift' => $shift->name]],
-                        ];
+                foreach ($resources as $resource) {
+                    // Shift intervals are at most 24 hours, so only this date
+                    // and its adjacent calendar dates can overlap.
+                    foreach ($comparisonDates as $comparisonDate) {
+                        foreach ($reservations[$resource['key']][$comparisonDate] ?? [] as $reserved) {
+                            if ($start >= $reserved['end'] || $reserved['start'] >= $end) {
+                                continue;
+                            }
+
+                            $reports[$index]['errors'][] = [
+                                'reason' => $resource['type'].' '.$resource['name'].' también está asignado al grupo '.$reserved['group'],
+                                'dates' => [$date],
+                                'routes' => [['group' => $reserved['group'], 'shift' => $reserved['shift']]],
+                            ];
+                            $reports[$reserved['index']]['errors'][] = [
+                                'reason' => $resource['type'].' '.$resource['name'].' también está asignado al grupo '.$result['group']->name,
+                                'dates' => [$reserved['date']],
+                                'routes' => [['group' => $result['group']->name, 'shift' => $shift->name]],
+                            ];
+                        }
                     }
 
-                    $reservations[$resource['key']][] = [
+                    $reservations[$resource['key']][$date][] = [
                         'index' => $index,
                         'group' => $result['group']->name,
                         'shift' => $shift->name,
