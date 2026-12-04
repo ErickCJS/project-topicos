@@ -135,6 +135,7 @@ Si el proveedor MySQL exige un certificado TLS, seguir sus instrucciones y confi
 |---|---|
 | SESSION_DRIVER | database |
 | SESSION_LIFETIME | 120 |
+| SESSION_SECURE_COOKIE | true |
 | CACHE_STORE | database |
 | QUEUE_CONNECTION | sync |
 
