@@ -41,6 +41,7 @@ class ZoneController extends Controller
                 ->addColumn('district', fn (Zone $zone) => $zone->district?->name ?? 'Sin distrito')
                 // Return only a boolean-derived label; the polygon itself stays in the DB.
                 ->addColumn('perimeter_status', fn (Zone $zone) => $zone->has_perimeter ? 'Definido' : 'Sin perímetro')
+                ->removeColumn('has_perimeter')
                 ->editColumn('created_at', fn (Zone $zone) => $zone->created_at?->format('d/m/Y H:i:s'))
                 ->editColumn('updated_at', fn (Zone $zone) => $zone->updated_at?->format('d/m/Y H:i:s'))
                 ->addColumn('actions', function (Zone $zone) {
