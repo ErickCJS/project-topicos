@@ -127,7 +127,9 @@ class ProgrammingService
             $this->reject('El equipo supera la capacidad de ocupantes del vehículo.');
         }
         $people = $bulkContext
-            ? $bulkContext['people']->only($ids)
+            ? $bulkContext['people']
+                ->filter(fn (Employee $person) => in_array((int) $person->getKey(), $ids, true))
+                ->keyBy('id')
             : Employee::with(['contracts', 'vacations'])->whereIn('id', $ids)->get()->keyBy('id');
         foreach ($ids as $id) {
             $person = $people->get($id);
