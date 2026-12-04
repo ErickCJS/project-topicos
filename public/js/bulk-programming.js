@@ -156,7 +156,10 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (error) {
             if (version !== contextVersion) return null;
             if (controller.signal.reason === 'timeout') {
-                const timedOut = new Error('La validación está tardando más de lo esperado (90 segundos). No se registró ninguna programación. Intente con un período más corto o revise los registros del servidor.');
+                const message = operation === 'generate'
+                    ? 'La confirmación superó 90 segundos y no se recibió respuesta. Antes de reintentar, consulte la tabla de programaciones para comprobar si el lote llegó a registrarse.'
+                    : `La consulta superó 90 segundos. No se registró ninguna programación. Reduzca el período o revise los registros del servidor.`;
+                const timedOut = new Error(message);
                 timedOut.status = 408;
                 throw timedOut;
             }
