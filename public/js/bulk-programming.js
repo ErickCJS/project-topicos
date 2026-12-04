@@ -4,6 +4,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const openButton = document.querySelector('#bulkProgramming');
     if (!modalElement || !openButton) return;
 
+    const moduleElement = document.querySelector('.programming-module');
+    const endpoints = {
+        context: moduleElement?.dataset.bulkContextUrl,
+        check: moduleElement?.dataset.bulkCheckUrl,
+        generate: moduleElement?.dataset.bulkGenerateUrl,
+    };
     const modal = bootstrap.Modal.getOrCreateInstance(modalElement);
     const query = (selector) => document.querySelector(selector);
     let csrf = document.querySelector('meta[name="csrf-token"]')?.content
@@ -128,12 +134,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const message = operationMessage(error, operation);
         if (!message) return;
 
-        // Never leave the modal controls in a loading/disabled state after an error.
         setBusy(false);
         console.error('Error de programación masiva', {
             operation,
+            url: error?.url ?? null,
             status: error?.status ?? null,
             contentType: error?.contentType ?? null,
+            serverMessage: error?.serverMessage ?? null,
+            validationErrors: error?.validationErrors ?? null,
+            requestId: error?.requestId ?? null,
             message,
             stack: error?.stack ?? null,
         });
@@ -149,10 +158,16 @@ document.addEventListener('DOMContentLoaded', () => {
         requests.get(operation)?.abort();
         const controller = new AbortController();
         requests.set(operation, controller);
-        const path = `/admin/programming/bulk/${operation}`;
+        const url = endpoints[operation];
         const timeoutId = window.setTimeout(() => controller.abort('timeout'), 90000);
         try {
-            let response = await fetch(path, {
+            if (!url) {
+                const error = new Error(`Laravel no entregó la URL para ${operation}.`);
+                Object.assign(error, { operation, url: null, status: null, contentType: null });
+                throw error;
+            }
+
+            let response = await fetch(url, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -165,12 +180,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify(payload),
                 signal: controller.signal,
             });
-            // A page kept open for a long time can carry a stale CSRF token.
-            // Refresh the authenticated page once and retry only this read/check request.
+
+            // Una sesión que caduca mientras el modal permanece abierto puede
+            // renovar su CSRF una vez sin repetir operaciones de escritura.
             if (response.status === 419 && operation !== 'generate') {
                 await refreshCsrfToken();
                 if (version !== contextVersion || controller.signal.aborted) return null;
-                response = await fetch(path, {
+                response = await fetch(url, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -184,31 +200,43 @@ document.addEventListener('DOMContentLoaded', () => {
                     signal: controller.signal,
                 });
             }
+
             const contentType = response.headers.get('content-type') || '';
             const body = await response.text();
+            const isJson = /(?:application\\/json|\\+json)(?:\\s*;|$)/i.test(contentType);
             let data = null;
-            if (contentType.includes('application/json')) {
+            if (isJson) {
                 try { data = body ? JSON.parse(body) : {}; } catch { data = null; }
             }
             if (version !== contextVersion || controller.signal.aborted) return null;
 
+            const requestId = response.headers.get('X-Request-ID') || data?.request_id || null;
+            const validationErrors = data?.errors && typeof data.errors === 'object' ? data.errors : null;
+            const validationMessage = validationErrors ? Object.values(validationErrors).flat().find(Boolean) : null;
+            const errorDetails = {
+                operation, url, status: response.status, contentType,
+                serverMessage: data?.message || null,
+                validationErrors,
+                requestId,
+            };
+
             if (!response.ok) {
-                const validationMessage = Object.values(data?.errors || {}).flat().find(Boolean);
-                let message = validationMessage || data?.message || null;
+                let message = validationMessage || data?.message || `La solicitud fue rechazada (HTTP ${response.status}).`;
                 if (response.status === 401) message = 'La sesión terminó. Inicie sesión nuevamente.';
                 else if (response.status === 403) message = data?.message || 'No tiene permiso para realizar esta operación.';
                 else if (response.status === 419) message = 'La sesión del formulario venció. Recargue la página e inténtelo nuevamente.';
-                else if (!data && response.status >= 500) message = `El servidor encontró un error al ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'} (HTTP ${response.status}).`;
-                else if (!data && response.status >= 400) message = `La solicitud fue rechazada (HTTP ${response.status}) y el servidor no devolvió un mensaje legible.`;
-                const error = new Error(message || `Respuesta inesperada del servidor (HTTP ${response.status}).`);
-                error.status = response.status;
-                error.contentType = contentType;
+                else if (response.status === 422) message = validationMessage || data?.message || 'Laravel rechazó los datos enviados.';
+                else if (response.status >= 500 && !isJson) message = `El servidor devolvió una respuesta no JSON al procesar la solicitud (HTTP ${response.status}).`;
+                else if (response.status >= 500) message = data?.message || `Error interno del servidor (HTTP ${response.status}).`;
+                if (requestId && response.status >= 500) message += ` Código de seguimiento: ${requestId}.`;
+                const error = new Error(message);
+                Object.assign(error, errorDetails);
                 throw error;
             }
-            if (!data || typeof data !== 'object') {
-                const error = new Error(`El servidor respondió con un formato no JSON al ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'}.`);
-                error.status = response.status;
-                error.contentType = contentType;
+
+            if (!isJson || !data || typeof data !== 'object' || Array.isArray(data)) {
+                const error = new Error(`Se esperaba JSON, pero el servidor respondió con ${contentType || 'un tipo de contenido desconocido'} (HTTP ${response.status}).`);
+                Object.assign(error, errorDetails);
                 throw error;
             }
             return data;
@@ -217,15 +245,19 @@ document.addEventListener('DOMContentLoaded', () => {
             if (controller.signal.reason === 'timeout') {
                 const message = operation === 'generate'
                     ? 'La confirmación superó 90 segundos y no se recibió respuesta. Antes de reintentar, consulte la tabla de programaciones para comprobar si el lote llegó a registrarse.'
-                    : `La consulta superó 90 segundos. No se registró ninguna programación. Reduzca el período o revise los registros del servidor.`;
+                    : 'La consulta superó 90 segundos. No se registró ninguna programación. Revise los registros del servidor.';
                 const timedOut = new Error(message);
-                timedOut.status = 408;
+                Object.assign(timedOut, { operation, url, status: 408 });
                 throw timedOut;
             }
             if (error?.name === 'AbortError') return null;
             if (error instanceof TypeError) {
                 error.message = 'No se pudo conectar con el servidor. Compruebe la conexión e inténtelo nuevamente.';
             }
+            error.operation ??= operation;
+            error.url ??= url ?? null;
+            error.status ??= null;
+            error.contentType ??= null;
             throw error;
         } finally {
             window.clearTimeout(timeoutId);
