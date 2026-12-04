@@ -230,12 +230,12 @@ php artisan tinker
 Dentro de Tinker, ejecutar el siguiente ejemplo y reemplazar todos los datos de muestra por los datos autorizados:
 
 ```php
-$tipo = \App\\Models\\UserType::firstOrCreate(
+$tipo = \App\Models\UserType::firstOrCreate(
     ['name' => 'Administrador'],
     ['description' => 'Usuario con acceso administrativo al sistema.']
 );
 
-\App\\Models\\User::create([
+\App\Models\User::create([
     'name' => 'Nombre',
     'last_name' => 'Apellido',
     'dni' => '12345678',
