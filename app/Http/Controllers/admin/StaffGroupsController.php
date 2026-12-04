@@ -32,11 +32,17 @@ class StaffGroupsController extends Controller
                 ->join('zones', 'staff_groups.zone_id', '=', 'zones.id')
                 ->join('vehicles', 'staff_groups.vehicle_id', '=', 'vehicles.id')
                 ->with([
-                    'days',
-                    'driver.contracts' => $vigenteContract,
-                    'driver.vacations' => $vacationToday,
-                    'helpers.contracts' => $vigenteContract,
-                    'helpers.vacations' => $vacationToday,
+                    'days:id,staff_group_id,day',
+                    'driver:id,employee_type_id,first_name,last_name,status',
+                    'driver.contracts' => fn ($contracts) => $vigenteContract($contracts)
+                        ->select(['id', 'employee_id', 'is_active', 'cancelled_at', 'start_date', 'end_date']),
+                    'driver.vacations' => fn ($vacations) => $vacationToday($vacations)
+                        ->select(['id', 'employee_id', 'status', 'start_date', 'end_date']),
+                    'helpers:id,employee_type_id,first_name,last_name,status',
+                    'helpers.contracts' => fn ($contracts) => $vigenteContract($contracts)
+                        ->select(['id', 'employee_id', 'is_active', 'cancelled_at', 'start_date', 'end_date']),
+                    'helpers.vacations' => fn ($vacations) => $vacationToday($vacations)
+                        ->select(['id', 'employee_id', 'status', 'start_date', 'end_date']),
                 ])
                 ->select([
                     'staff_groups.*',
