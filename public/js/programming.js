@@ -33,6 +33,25 @@ $(function () {
         const messages = xhr.status >= 500 ? 'No se pudo completar la operación. Intente nuevamente.' : response.errors ? Object.values(response.errors).flat().join('\n') : response.message || 'No se pudo completar la operación. Intente nuevamente.';
         return Swal.fire({icon:'error',title:'Revise los datos',text:messages,confirmButtonText:'Entendido'});
     }
+    function listErrors(xhr) {
+        if (xhr.statusText === 'abort') return;
+        const response = xhr.responseJSON || {};
+        const requestId = xhr.getResponseHeader?.('X-Request-ID') || response.request_id;
+        let message = response.message || `No se pudo actualizar la lista de programaciones (HTTP ${xhr.status || 'sin respuesta'}).`;
+        if (xhr.status === 401) message = 'La sesión terminó. Inicie sesión nuevamente.';
+        else if (xhr.status === 403) message = response.message || 'No tiene permiso para consultar esta lista.';
+        else if (xhr.status === 419) message = 'La sesión del formulario venció. Recargue la página e inténtelo nuevamente.';
+        if (requestId) message += ` Código de seguimiento: ${requestId}.`;
+        console.error('Error al consultar la tabla de programaciones', {
+            operation: 'list',
+            url: base,
+            status: xhr.status || null,
+            contentType: xhr.getResponseHeader?.('Content-Type') || null,
+            message: response.message || null,
+            requestId: requestId || null,
+        });
+        return Swal.fire({icon:'error',title:'Error al consultar la lista',text:message,confirmButtonText:'Entendido'});
+    }
     function status(kind, html) { $('#programValidation').attr('class', 'alert alert-' + kind + ' mt-3 mb-0').html(html); }
     function invalidate() {
         revision++; validationToken = null;
@@ -47,7 +66,7 @@ $(function () {
         ajax:{url:base, data:d => {
             d.start_date = $('#filterStart').val(); d.end_date = $('#filterEnd').val();
             d.zone_id = $('#filterZone').val(); d.shift_id = $('#filterShift').val();
-        }, error:errors},
+        }, error:listErrors},
         columns:[
             {data:'date',render:(v,t) => ['display','export'].includes(t) ? dateLabel(v) : v},
             {data:'status',render:(v,t) => {
@@ -70,12 +89,17 @@ $(function () {
         ],
         language:{search:'Buscar:',lengthMenu:'Mostrar _MENU_ registros',info:'Mostrando _START_ a _END_ de _TOTAL_ registros',infoEmpty:'Sin registros',infoFiltered:'(filtrado de _MAX_ registros)',zeroRecords:'No se encontraron programaciones',emptyTable:'No hay programaciones para las fechas seleccionadas',paginate:{first:'Primero',previous:'Anterior',next:'Siguiente',last:'Último'}}
     });
-    // Refresca los estados de la tabla sin interrumpir el detalle del seguimiento activo.
+    // No actualizar la tabla mientras cualquier modal esté abierto: sus errores
+    // no deben interrumpir los formularios ni la validación masiva.
     setInterval(() => {
-        if (!document.hidden && !$('#programmingDetailModal').hasClass('show')) {
+        if (!document.hidden && !document.querySelector('.modal.show')) {
             table.ajax.reload(null, false);
         }
     }, 15000);
+    $(document).on('show.bs.modal', '.modal', () => {
+        const request = table.settings()[0]?.jqXHR;
+        if (request && request.readyState !== 4) request.abort();
+    });
     const exportOptions = {columns:index => index !== 7 && table.column(index).visible(),orthogonal:'export',modifier:{search:'applied',order:'applied',selected:null}};
     function reportMetadata() {
         const rows = table.rows({search:'applied'}).data().toArray();
