@@ -36,6 +36,11 @@ class Programming extends Model
         return $this->belongsToMany(Employee::class, 'programming_employees')->withPivot('role', 'date', 'shift_id');
     }
 
+    public function staffGroup(): BelongsTo
+    {
+        return $this->belongsTo(StaffGroup::class);
+    }
+
     public function shift(): BelongsTo
     {
         return $this->belongsTo(Shift::class);
