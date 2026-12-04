@@ -92,8 +92,10 @@ jobs:
           php -l app/Http/Controllers/admin/ProgrammingController.php
           php -l app/Services/ProgrammingService.php
 
-      - name: Run bulk programming regression tests
+      - name: Run programming module query-performance regressions
         env:
           DB_CONNECTION: sqlite
           DB_DATABASE: ':memory:'
-        run: vendor/bin/phpunit --configuration phpunit.xml --filter 'test_bulk_check_' tests/Feature/ProgrammingBackendTest.php
+        run: |
+          vendor/bin/phpunit --configuration phpunit.xml --filter 'test_bulk_check_|test_programming_index_loads_child_programming_ids_without_n_plus_one_queries|test_holiday_dashboard_summary_uses_one_aggregate_query|test_staff_group_listing_keeps_related_data_after_selective_eager_loading' tests/Feature/ProgrammingBackendTest.php
+          vendor/bin/phpunit --configuration phpunit.xml --filter 'test_zone_crud_and_datatables_response' tests/Feature/ZonesCrudTest.php
