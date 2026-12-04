@@ -21,9 +21,80 @@ class ProgrammingService
     /** @var array<int, Collection> Date-indexed route snapshots, scoped to this request. */
     private array $bulkRouteIndexes = [];
 
-    public function inspect(array $data, ?Programming $editing = null, ?Collection $prefetchedRoutes = null, bool $includeSuggestions = true): array
-    {
-        $group = StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->findOrFail($data['staff_group_id']);
+    /**
+     * Load all reference data needed by a bulk availability inspection once.
+     * Individual inspect() calls then operate on these in-memory collections.
+     */
+    public function prepareBulkInspectionContext(
+        array $data,
+        Collection $prefetchedRoutes,
+        array $references = []
+    ): array {
+        $groupIds = collect($data['groups'])->pluck('staff_group_id')->map(fn ($id) => (int) $id)->unique()->values();
+        $vehicleIds = collect($data['groups'])->pluck('vehicle_id')->map(fn ($id) => (int) $id)->unique()->values();
+        $employeeIds = collect($data['groups'])
+            ->flatMap(fn ($item) => array_merge([(int) $item['driver_id']], array_map('intval', $item['helpers'] ?? [])))
+            ->unique()->values();
+
+        $groups = $references['groups'] ?? StaffGroup::with(['zone', 'shift', 'vehicle', 'days'])
+            ->whereIn('id', $groupIds)->get()->keyBy('id');
+        $vehicles = $references['vehicles'] ?? Vehicle::whereIn('id', $vehicleIds)->get()->keyBy('id');
+        $people = $references['people'] ?? Employee::with(['contracts', 'vacations'])
+            ->whereIn('id', $employeeIds)->get()->keyBy('id');
+
+        // Calendar data is shared across every group in this request.
+        $holidayRecords = Holiday::where('state', true)
+            ->whereDate('date', '>=', $data['start_date'])
+            ->whereDate('date', '<=', $data['end_date'])
+            ->get();
+
+        $shiftIds = $groups->pluck('shift_id')->filter()->map(fn ($id) => (int) $id)->unique()->values();
+        $duplicateRows = Programming::query()
+            ->whereIn('staff_group_id', $groupIds)
+            ->whereIn('shift_id', $shiftIds)
+            ->where('status', '!=', 'Anulado')
+            ->whereDate('date', '>=', $data['start_date'])
+            ->whereDate('date', '<=', $data['end_date'])
+            ->get(['staff_group_id', 'shift_id', 'date']);
+
+        $duplicatesByGroupShift = $duplicateRows
+            ->groupBy(fn ($row) => (int) $row->staff_group_id.':'.(int) $row->shift_id)
+            ->map(fn ($rows) => $rows->map(fn ($row) => CarbonImmutable::parse($row->date)->toDateString())->all());
+
+        $authorizedByIds = $prefetchedRoutes->map(function (Programming $route): ?int {
+            $snapshot = is_array($route->snapshot) ? $route->snapshot : [];
+            $id = data_get($snapshot, 'holiday_work.authorized_by');
+
+            return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
+        })->filter()->unique()->values();
+
+        $authorNames = $authorizedByIds->isEmpty()
+            ? collect()
+            : User::whereIn('id', $authorizedByIds)->pluck('name', 'id');
+
+        return compact(
+            'groups',
+            'vehicles',
+            'people',
+            'holidayRecords',
+            'duplicatesByGroupShift',
+            'authorNames'
+        );
+    }
+
+    public function inspect(
+        array $data,
+        ?Programming $editing = null,
+        ?Collection $prefetchedRoutes = null,
+        bool $includeSuggestions = true,
+        ?array $bulkContext = null
+    ): array {
+        $group = $bulkContext
+            ? $bulkContext['groups']->get((int) $data['staff_group_id'])
+            : StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->find($data['staff_group_id']);
+        if (! $group) {
+            $group = StaffGroup::with(['zone', 'shift', 'vehicle', 'days', 'driver', 'helpers'])->findOrFail($data['staff_group_id']);
+        }
         $shiftId = (int) ($data['shift_id'] ?? $group->shift_id);
         $shift = (int) $group->shift_id === $shiftId && $group->shift
             ? $group->shift
@@ -46,13 +117,20 @@ class ProgrammingService
             $this->reject('Una persona no puede ocupar dos plazas del mismo equipo.');
         }
         $vehicleId = (int) ($data['vehicle_id'] ?? $group->vehicle_id);
-        $vehicle = (int) $group->vehicle_id === $vehicleId && $group->vehicle
-            ? $group->vehicle
-            : Vehicle::findOrFail($vehicleId);
+        $vehicle = $bulkContext
+            ? $bulkContext['vehicles']->get($vehicleId)
+            : ((int) $group->vehicle_id === $vehicleId && $group->vehicle
+                ? $group->vehicle
+                : null);
+        $vehicle ??= Vehicle::findOrFail($vehicleId);
         if (count($ids) > (int) $vehicle->occupats_capacity) {
             $this->reject('El equipo supera la capacidad de ocupantes del vehículo.');
         }
-        $people = Employee::with(['contracts', 'vacations'])->whereIn('id', $ids)->get()->keyBy('id');
+        $people = $bulkContext
+            ? $bulkContext['people']
+                ->filter(fn (Employee $person) => in_array((int) $person->getKey(), $ids, true))
+                ->keyBy('id')
+            : Employee::with(['contracts', 'vacations'])->whereIn('id', $ids)->get()->keyBy('id');
         foreach ($ids as $id) {
             $person = $people->get($id);
             if (! $person || $person->status !== 'Activo') {
@@ -64,7 +142,7 @@ class ProgrammingService
             }
         }
         ['dates' => $dates, 'omittedHolidays' => $omittedHolidays, 'omittedDuplicates' => $omittedDuplicates,
-            'includedHolidays' => $includedHolidays, 'holidayRecords' => $holidayRecords] = $this->calendar($data, $group, $editing);
+            'includedHolidays' => $includedHolidays, 'holidayRecords' => $holidayRecords] = $this->calendar($data, $group, $editing, $bulkContext);
         // Editing checks reservations on the destination even before a holiday is enabled.
         $reservationDates = $editing ? [$data['start_date']] : $dates;
         $occupiedByDate = $this->overlappingRoutesForDates($reservationDates, $shift, $editing, [], $prefetchedRoutes);
@@ -76,9 +154,9 @@ class ProgrammingService
             return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
         };
         $authorizedByIds = $occupied->map($authorizedById)->filter()->unique()->values();
-        $authorNames = $authorizedByIds->isEmpty()
+        $authorNames = $bulkContext['authorNames'] ?? ($authorizedByIds->isEmpty()
             ? collect()
-            : User::whereIn('id', $authorizedByIds)->pluck('name', 'id');
+            : User::whereIn('id', $authorizedByIds)->pluck('name', 'id'));
         $routeContext = function (Programming $route) use ($authorNames, $authorizedById): array {
             $snapshot = is_array($route->snapshot) ? $route->snapshot : [];
             $holidayWork = data_get($snapshot, 'holiday_work');
@@ -327,9 +405,9 @@ class ProgrammingService
         return [$start, $end];
     }
 
-    private function calendar(array $data, StaffGroup $group, ?Programming $editing): array
+    private function calendar(array $data, StaffGroup $group, ?Programming $editing, ?array $bulkContext = null): array
     {
-        $holidayRecords = Holiday::where('state', true)->whereDate('date', '>=', $data['start_date'])->whereDate('date', '<=', $data['end_date'])->get();
+        $holidayRecords = $bulkContext['holidayRecords'] ?? Holiday::where('state', true)->whereDate('date', '>=', $data['start_date'])->whereDate('date', '<=', $data['end_date'])->get();
         $holidays = $holidayRecords->pluck('date')->map(fn ($date) => $date->toDateString())->unique()->values()->all();
         $workHolidays = $data['work_holidays'] ?? [];
         foreach ($workHolidays as $date) {
@@ -337,11 +415,14 @@ class ProgrammingService
                 $this->reject('Los feriados seleccionados cambiaron o no corresponden al período y días elegidos. Actualice la selección y valide nuevamente.');
             }
         }
-        $duplicates = Programming::where('staff_group_id', $group->id)->where('status', '!=', 'Anulado')
-            ->when($editing, fn ($query) => $query->whereKeyNot($editing->id))
-            ->whereDate('date', '>=', $data['start_date'])->where('shift_id', (int) ($data['shift_id'] ?? $group->shift_id))
-            ->whereDate('date', '<=', $data['end_date'])->pluck('date')
-            ->map(fn ($date) => substr((string) $date, 0, 10))->all();
+        $duplicateKey = (int) $group->id.':'.(int) ($data['shift_id'] ?? $group->shift_id);
+        $duplicates = $bulkContext
+            ? ($bulkContext['duplicatesByGroupShift']->get($duplicateKey, []))
+            : Programming::where('staff_group_id', $group->id)->where('status', '!=', 'Anulado')
+                ->when($editing, fn ($query) => $query->whereKeyNot($editing->id))
+                ->whereDate('date', '>=', $data['start_date'])->where('shift_id', (int) ($data['shift_id'] ?? $group->shift_id))
+                ->whereDate('date', '<=', $data['end_date'])->pluck('date')
+                ->map(fn ($date) => substr((string) $date, 0, 10))->all();
         $dates = [];
         $omittedHolidays = [];
         $omittedDuplicates = [];
