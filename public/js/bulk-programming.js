@@ -99,13 +99,22 @@ document.addEventListener('DOMContentLoaded', () => {
     function showError(error, operation) {
         const message = operationMessage(error, operation);
         if (!message) return;
+
+        // Never leave the modal controls in a loading/disabled state after an error.
+        setBusy(false);
         console.error('Error de programación masiva', {
             operation,
             status: error?.status ?? null,
             contentType: error?.contentType ?? null,
             message,
+            stack: error?.stack ?? null,
         });
-        Swal.fire({ icon: 'error', title: `No se pudo ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'}`, text: message });
+        Swal.fire({
+            icon: 'error',
+            title: `No se pudo ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'}`,
+            text: message,
+            confirmButtonText: 'Entendido',
+        });
     }
 
     async function call(operation, payload, version = contextVersion) {
