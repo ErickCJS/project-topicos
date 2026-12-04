@@ -27,6 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let reports = [];
     let selectedShiftIds = [];
     let busy = false;
+    let busyOperation = null;
     let contextVersion = 0;
     const requests = new Map();
 
@@ -61,9 +62,32 @@ document.addEventListener('DOMContentLoaded', () => {
         elements.groups.querySelectorAll('input, select, button').forEach((control) => { control.disabled = busy; });
     }
 
-    function setBusy(value) {
+    function setBusy(value, operation = null) {
         busy = value;
+        busyOperation = value ? operation : null;
         syncButtons();
+
+        const button = busyOperation === 'context' ? elements.load
+            : busyOperation === 'check' ? elements.validate
+                : busyOperation === 'generate' ? elements.generate : null;
+        if (button) {
+            if (!button.dataset.idleHtml) button.dataset.idleHtml = button.innerHTML;
+            button.innerHTML = busyOperation === 'check'
+                ? '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Comprobando disponibilidad…'
+                : busyOperation === 'context'
+                    ? '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Consultando grupos…'
+                    : '<span class="spinner-border spinner-border-sm me-2" aria-hidden="true"></span>Registrando programación…';
+        } else {
+            [elements.load, elements.validate, elements.generate].forEach((item) => {
+                if (item.dataset.idleHtml) item.innerHTML = item.dataset.idleHtml;
+            });
+        }
+
+        if (busyOperation === 'check') {
+            elements.hint.textContent = 'Analizando disponibilidad, contratos, vacaciones y cruces de turnos. Esta operación puede tardar unos momentos…';
+        } else if (busyOperation === 'generate') {
+            elements.hint.textContent = 'Registrando las programaciones validadas. No cierre esta ventana…';
+        }
     }
 
     function operationMessage(error, operation) {
@@ -89,6 +113,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const controller = new AbortController();
         requests.set(operation, controller);
         const path = `/admin/programming/bulk/${operation}`;
+        const timeoutId = window.setTimeout(() => controller.abort('timeout'), 90000);
         try {
             const response = await fetch(path, {
                 method: 'POST',
@@ -129,12 +154,19 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             return data;
         } catch (error) {
-            if (error?.name === 'AbortError' || version !== contextVersion) return null;
+            if (version !== contextVersion) return null;
+            if (controller.signal.reason === 'timeout') {
+                const timedOut = new Error('La validación está tardando más de lo esperado (90 segundos). No se registró ninguna programación. Intente con un período más corto o revise los registros del servidor.');
+                timedOut.status = 408;
+                throw timedOut;
+            }
+            if (error?.name === 'AbortError') return null;
             if (error instanceof TypeError) {
                 error.message = 'No se pudo conectar con el servidor. Compruebe la conexión e inténtelo nuevamente.';
             }
             throw error;
         } finally {
+            window.clearTimeout(timeoutId);
             if (requests.get(operation) === controller) requests.delete(operation);
         }
     }
@@ -349,7 +381,7 @@ document.addEventListener('DOMContentLoaded', () => {
         source = null;
         selectedShiftIds = [];
         invalidateValidation();
-        setBusy(true);
+        setBusy(true, 'context');
         elements.groups.replaceChildren();
         elements.filters.innerHTML = '';
         elements.holidays.textContent = 'Consultando datos…';
@@ -424,7 +456,7 @@ document.addEventListener('DOMContentLoaded', () => {
         let payload;
         try { payload = buildData(); } catch (error) { showError(error, 'check'); return; }
         const version = contextVersion;
-        setBusy(true);
+        setBusy(true, 'check');
         invalidateValidation();
         try {
             const response = await call('check', payload, version);
@@ -452,7 +484,7 @@ document.addEventListener('DOMContentLoaded', () => {
         let payload;
         try { payload = buildData(); } catch (error) { showError(error, 'generate'); return; }
         const version = contextVersion;
-        setBusy(true);
+        setBusy(true, 'generate');
         try {
             const response = await call('generate', { ...payload, validation_token: validationToken }, version);
             if (!response || version !== contextVersion) return;
