@@ -337,10 +337,10 @@ class ProgrammingService
         return hash('sha256', json_encode($group->toArray(), JSON_THROW_ON_ERROR));
     }
 
-    public function save(array $data, int $userId, ?Programming $editing = null, ?string $groupFingerprint = null, ?Collection $prefetchedRoutes = null): array
+    public function save(array $data, int $userId, ?Programming $editing = null, ?string $groupFingerprint = null, bool $includeSuggestions = true): array
     {
         try {
-            return DB::transaction(function () use ($data, $userId, $editing, $groupFingerprint, $prefetchedRoutes) {
+            return DB::transaction(function () use ($data, $userId, $editing, $groupFingerprint, $includeSuggestions) {
                 // Serialize shared resources; unique reservation keys are a second concurrency guard.
                 StaffGroup::whereKey($data['staff_group_id'])->lockForUpdate()->firstOrFail();
                 if ($editing) {
@@ -349,7 +349,7 @@ class ProgrammingService
                 $group = StaffGroup::findOrFail($data['staff_group_id']);
                 Vehicle::whereKey((int) ($data['vehicle_id'] ?? $group->vehicle_id))->lockForUpdate()->firstOrFail();
                 Employee::whereIn('id', array_merge([$data['driver_id']], $data['helpers'] ?? []))->orderBy('id')->lockForUpdate()->get();
-                $result = $this->inspect($data, $editing, $prefetchedRoutes, false);
+                $result = $this->inspect($data, $editing, null, $includeSuggestions);
                 if ($groupFingerprint && ! hash_equals($groupFingerprint, $this->groupFingerprint($result['group']))) {
                     $this->reject('La configuración del grupo cambió. Seleccione el grupo y valide nuevamente.');
                 }
