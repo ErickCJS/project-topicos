@@ -11,7 +11,11 @@
 @stop
 
 @section('content')
-<div class="programming-module" data-url="{{ route('programming.index') }}">
+<div class="programming-module"
+    data-url="{{ route('programming.index') }}"
+    data-bulk-context-url="{{ route('programming.bulk.context') }}"
+    data-bulk-check-url="{{ route('programming.bulk.check') }}"
+    data-bulk-generate-url="{{ route('programming.bulk.generate') }}">
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2 border-bottom">
         <h4 class="mb-0"><i class="bi bi-calendar-week me-2" aria-hidden="true"></i>Lista de Programaciones</h4>
         <div class="d-flex flex-wrap gap-2">
@@ -47,8 +51,8 @@
 
 @section('js')
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="{{ asset('js/programming-reports.js') }}"></script>
-<script src="{{ asset('js/programming.js') }}?v=20261204-2"></script>
-<script src="{{ asset('js/bulk-programming.js') }}?v=20261204-2"></script>
+<script src="{{ asset('js/programming-reports.js') }}?v={{ filemtime(public_path('js/programming-reports.js')) }}"></script>
+<script src="{{ asset('js/programming.js') }}?v={{ filemtime(public_path('js/programming.js')) }}"></script>
+<script src="{{ asset('js/bulk-programming.js') }}?v={{ filemtime(public_path('js/bulk-programming.js')) }}"></script>
 <script>window.programmingBulkReasons = @json($reasons);</script>
 @stop
