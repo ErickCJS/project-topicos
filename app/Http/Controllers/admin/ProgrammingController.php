@@ -878,34 +878,44 @@ class ProgrammingController extends Controller
 
     private function validatedBulk(Request $request): array
     {
+        $validationStartedAt = microtime(true);
+        Log::info('Bulk payload validation started', [
+            'request_id' => $request->attributes->get('programming_request_id'),
+            'groups_received' => count($request->input('groups', [])),
+        ]);
+
+        // Validate the shape and scalar types first. Do not run one SQL "exists"
+        // query for every nested group/vehicle/employee value.
         $data = $request->validate([
             'start_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.today('America/Lima')->toDateString()],
             'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
             'selected_shift_ids' => ['required', 'array', 'min:1'],
-            'selected_shift_ids.*' => ['required', 'integer', 'distinct', 'exists:shifts,id'],
+            'selected_shift_ids.*' => ['required', 'integer', 'distinct'],
             'excluded_holidays' => ['sometimes', 'array'],
             'excluded_holidays.*' => ['date_format:Y-m-d', 'distinct'],
             'groups' => ['required', 'array', 'min:1'],
-            'groups.*.staff_group_id' => ['required', 'integer', 'distinct', 'exists:staff_groups,id'],
-            'groups.*.vehicle_id' => ['required', 'integer', 'exists:vehicles,id'],
-            'groups.*.driver_id' => ['required', 'integer', 'exists:employees,id'],
+            'groups.*.staff_group_id' => ['required', 'integer', 'distinct'],
+            'groups.*.vehicle_id' => ['required', 'integer'],
+            'groups.*.driver_id' => ['required', 'integer'],
             'groups.*.helpers' => ['present', 'array'],
-            'groups.*.helpers.*' => ['integer', 'exists:employees,id'],
+            'groups.*.helpers.*' => ['integer'],
         ], [
             'selected_shift_ids.required' => 'Seleccione al menos un turno.',
             'selected_shift_ids.min' => 'Seleccione al menos un turno.',
             'groups.required' => 'Debe incluir al menos un grupo de trabajo.',
             'groups.*.staff_group_id.required' => 'El grupo de trabajo es obligatorio.',
-            'groups.*.staff_group_id.exists' => 'El grupo de trabajo seleccionado no existe.',
             'groups.*.vehicle_id.required' => 'El vehículo es obligatorio.',
-            'groups.*.vehicle_id.exists' => 'El vehículo seleccionado no existe.',
             'groups.*.driver_id.required' => 'El conductor es obligatorio.',
-            'groups.*.driver_id.exists' => 'El conductor seleccionado no es válido.',
             'groups.*.helpers.array' => 'Los ayudantes seleccionados no son válidos.',
-            'groups.*.helpers.*.exists' => 'Uno de los ayudantes seleccionados no es válido.',
             'start_date.required' => 'La fecha de inicio es obligatoria.',
             'end_date.required' => 'La fecha de fin es obligatoria.',
             'end_date.after_or_equal' => 'La fecha final no puede ser anterior a la fecha inicial.',
+        ]);
+
+        Log::info('Bulk payload shape validated', [
+            'request_id' => $request->attributes->get('programming_request_id'),
+            'groups' => count($data['groups']),
+            'elapsed_ms' => (int) round((microtime(true) - $validationStartedAt) * 1000),
         ]);
 
         if (CarbonImmutable::parse($data['start_date'])->diffInDays(CarbonImmutable::parse($data['end_date'])) > 365) {
@@ -917,21 +927,76 @@ class ProgrammingController extends Controller
         $data['excluded_holidays'] = $data['excluded_holidays'] ?? [];
         sort($data['excluded_holidays']);
 
-        $statusColumn = collect(['state', 'is_active', 'active'])
-            ->first(fn (string $column) => Schema::hasColumn('shifts', $column));
-        $availableShifts = Shift::query()->whereIn('id', $data['selected_shift_ids'])
-            ->when($statusColumn, fn ($query) => $query->where($statusColumn, true))
-            ->pluck('id')->map(fn ($id) => (int) $id)->all();
-        if (count($availableShifts) !== count($data['selected_shift_ids'])) {
-            $this->reject('Uno de los turnos seleccionados ya no existe o está inactivo. Actualice la lista de turnos.');
-        }
-
         foreach ($data['groups'] as &$item) {
             $item['helpers'] = array_map('intval', $item['helpers']);
             $item['staff_group_id'] = (int) $item['staff_group_id'];
             $item['vehicle_id'] = (int) $item['vehicle_id'];
             $item['driver_id'] = (int) $item['driver_id'];
-            $group = StaffGroup::with(['zone', 'shift', 'days'])->findOrFail($item['staff_group_id']);
+        }
+        unset($item);
+
+        $groupIds = collect($data['groups'])->pluck('staff_group_id')->unique()->values();
+        $vehicleIds = collect($data['groups'])->pluck('vehicle_id')->unique()->values();
+        $employeeIds = collect($data['groups'])
+            ->flatMap(fn ($item) => array_merge([$item['driver_id']], $item['helpers']))
+            ->unique()->values();
+        $shiftIds = collect($data['selected_shift_ids']);
+
+        // Four bounded lookups replace per-item exists queries for all nested IDs.
+        $lookupStartedAt = microtime(true);
+        $statusColumn = collect(['state', 'is_active', 'active'])
+            ->first(fn (string $column) => Schema::hasColumn('shifts', $column));
+
+        $availableShifts = Shift::query()->whereIn('id', $shiftIds)
+            ->when($statusColumn, fn ($query) => $query->where($statusColumn, true))
+            ->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $groups = StaffGroup::with(['zone', 'shift', 'days'])
+            ->whereIn('id', $groupIds)->get()->keyBy('id');
+        $vehicles = Vehicle::whereIn('id', $vehicleIds)->get()->keyBy('id');
+        $people = Employee::whereIn('id', $employeeIds)->get()->keyBy('id');
+
+        Log::info('Bulk reference records loaded', [
+            'request_id' => $request->attributes->get('programming_request_id'),
+            'groups_found' => $groups->count(),
+            'vehicles_found' => $vehicles->count(),
+            'employees_found' => $people->count(),
+            'shifts_found' => count($availableShifts),
+            'elapsed_ms' => (int) round((microtime(true) - $lookupStartedAt) * 1000),
+        ]);
+
+        $lookupErrors = [];
+        if (count($availableShifts) !== $shiftIds->count()) {
+            foreach ($data['selected_shift_ids'] as $index => $shiftId) {
+                if (! in_array($shiftId, $availableShifts, true)) {
+                    $lookupErrors["selected_shift_ids.{$index}"] = 'Uno de los turnos seleccionados no existe o está inactivo.';
+                }
+            }
+        }
+
+        foreach ($data['groups'] as $index => $item) {
+            $group = $groups->get($item['staff_group_id']);
+            if (! $group) {
+                $lookupErrors["groups.{$index}.staff_group_id"] = 'El grupo de trabajo seleccionado no existe.';
+            }
+            if (! $vehicles->has($item['vehicle_id'])) {
+                $lookupErrors["groups.{$index}.vehicle_id"] = 'El vehículo seleccionado no existe.';
+            }
+            if (! $people->has($item['driver_id'])) {
+                $lookupErrors["groups.{$index}.driver_id"] = 'El conductor seleccionado no es válido.';
+            }
+            foreach ($item['helpers'] as $helperIndex => $helperId) {
+                if (! $people->has($helperId)) {
+                    $lookupErrors["groups.{$index}.helpers.{$helperIndex}"] = 'Uno de los ayudantes seleccionados no es válido.';
+                }
+            }
+        }
+
+        if ($lookupErrors) {
+            throw ValidationException::withMessages($lookupErrors);
+        }
+
+        foreach ($data['groups'] as $index => $item) {
+            $group = $groups->get($item['staff_group_id']);
             $groupName = $group->name;
 
             if (! $group->state) {
@@ -952,21 +1017,27 @@ class ProgrammingController extends Controller
 
             $repeated = collect($item['helpers'])->duplicates()->first();
             if ($repeated !== null) {
-                $employee = Employee::find($repeated);
-                $this->reject('Grupo '.$groupName.': el ayudante '.($employee ? $this->service->name($employee) : 'seleccionado').' está repetido dentro del mismo grupo.');
+                $person = $people->get($repeated);
+                $this->reject('Grupo '.$groupName.': el ayudante '.($person ? $this->service->name($person) : 'seleccionado').' está repetido dentro del mismo grupo.');
             }
             if (in_array($item['driver_id'], $item['helpers'], true)) {
-                $employee = Employee::find($item['driver_id']);
-                $this->reject('Grupo '.$groupName.': '.($employee ? $this->service->name($employee) : 'la persona seleccionada').' no puede ser conductor y ayudante a la vez.');
+                $person = $people->get($item['driver_id']);
+                $this->reject('Grupo '.$groupName.': '.($person ? $this->service->name($person) : 'la persona seleccionada').' no puede ser conductor y ayudante a la vez.');
             }
 
-            $vehicle = Vehicle::findOrFail($item['vehicle_id']);
+            $vehicle = $vehicles->get($item['vehicle_id']);
             $maximumHelpers = max(0, (int) $vehicle->occupats_capacity - 1);
             if (count($item['helpers']) > $maximumHelpers) {
                 $this->reject('El grupo '.$groupName.' supera la capacidad del vehículo. Se permiten como máximo '.$maximumHelpers.' ayudante(s).');
             }
         }
-        unset($item);
+
+        Log::info('Bulk payload validation completed', [
+            'request_id' => $request->attributes->get('programming_request_id'),
+            'groups' => count($data['groups']),
+            'unique_employees' => $employeeIds->count(),
+            'elapsed_ms' => (int) round((microtime(true) - $validationStartedAt) * 1000),
+        ]);
 
         return $data;
     }
