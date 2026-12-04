@@ -1102,6 +1102,66 @@ class ProgrammingBackendTest extends TestCase
         $this->assertSame(0, Programming::count(), 'La consulta de disponibilidad no debe registrar programaciones.');
     }
 
+    public function test_bulk_check_reuses_employees_contracts_vacations_and_holidays_for_all_groups(): void
+    {
+        $secondDriver = $this->employee(1);
+        $secondVehicle = $this->alternativeVehicle('Segundo recolector', 'RSU-2', 'ABC-456');
+        $secondGroup = StaffGroup::create([
+            'name' => 'Segundo equipo',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $this->group->shift_id,
+            'vehicle_id' => $secondVehicle->id,
+            'driver_id' => $secondDriver->id,
+            'state' => true,
+        ]);
+        foreach ([1, 3, 5, 7] as $day) {
+            $secondGroup->days()->create(['day' => $day]);
+        }
+
+        $queries = [];
+        DB::listen(function ($query) use (&$queries): void {
+            $queries[] = strtolower($query->sql);
+        });
+
+        $response = $this->postJson(route('programming.bulk.check'), [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id],
+            'excluded_holidays' => [],
+            'groups' => [
+                [
+                    'staff_group_id' => $this->group->id,
+                    'vehicle_id' => $this->group->vehicle_id,
+                    'driver_id' => $this->driver->id,
+                    'helpers' => [$this->helper->id],
+                ],
+                [
+                    'staff_group_id' => $secondGroup->id,
+                    'vehicle_id' => $secondVehicle->id,
+                    'driver_id' => $secondDriver->id,
+                    'helpers' => [],
+                ],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('valid', true);
+
+        $this->assertCount(2, $response->json('reports'));
+        $this->assertSame(0, Programming::count(), 'La validación compartida no debe registrar programaciones.');
+
+        $countQueriesForTable = static function (array $queries, string $table): int {
+            return count(array_filter($queries, static function (string $sql) use ($table): bool {
+                return str_contains($sql, 'from "'.$table.'"')
+                    || str_contains($sql, 'from '.$table.' ')
+                    || str_contains($sql, 'from '.$table.PHP_EOL);
+            }));
+        };
+
+        // Each relation table is read once for the whole batch, not once per group.
+        $this->assertSame(1, $countQueriesForTable($queries, 'contracts'));
+        $this->assertSame(1, $countQueriesForTable($queries, 'vacations'));
+        $this->assertSame(1, $countQueriesForTable($queries, 'holidays'));
+    }
+
     public function test_bulk_check_validates_all_selected_references_with_batched_lookups(): void
     {
         $response = $this->postJson(route('programming.bulk.check'), [
