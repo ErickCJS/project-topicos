@@ -14,6 +14,11 @@ Route::get('/health', function () {
     return response()->json(['status' => 'ok'], 200);
 })->name('health');
 
+// Mantiene viva la sesión web mientras el usuario trabaja en el panel.
+Route::get('/session/heartbeat', function () {
+    return response()->json(['authenticated' => true], 200);
+})->middleware(['auth', 'active.user'])->name('session.heartbeat');
+
 Route::get('/access-restricted', fn () => view('auth.access-restricted'))
     ->middleware('auth')
     ->name('access.restricted');
