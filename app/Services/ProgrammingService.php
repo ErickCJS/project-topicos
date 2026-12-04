@@ -63,12 +63,34 @@ class ProgrammingService
         $reservationDates = $editing ? [$data['start_date']] : $dates;
         $occupiedByDate = $this->overlappingRoutesForDates($reservationDates, $shift, $editing, [], $prefetchedRoutes);
         $occupied = $occupiedByDate->flatten(1)->unique('id')->values();
-        $authorNames = User::whereIn('id', $occupied->map(fn ($row) => $row->snapshot['holiday_work']['authorized_by'] ?? null)->filter())->pluck('name', 'id');
-        $routeContext = fn ($row) => [
-            'id' => $row->id, 'group' => $row->snapshot['group'], 'shift' => $row->snapshot['shift'],
-            'holiday_authorized' => ! empty($row->snapshot['holiday_work']),
-            'authorized_by' => $authorNames[$row->snapshot['holiday_work']['authorized_by'] ?? 0] ?? null,
-        ];
+        $authorizedById = static function (Programming $route): ?int {
+            $snapshot = is_array($route->snapshot) ? $route->snapshot : [];
+            $id = data_get($snapshot, 'holiday_work.authorized_by');
+
+            return is_numeric($id) && (int) $id > 0 ? (int) $id : null;
+        };
+        $authorNames = User::whereIn('id', $occupied->map($authorizedById)->filter()->unique()->values())->pluck('name', 'id');
+        $routeContext = function (Programming $route) use ($authorNames, $authorizedById): array {
+            $snapshot = is_array($route->snapshot) ? $route->snapshot : [];
+            $holidayWork = data_get($snapshot, 'holiday_work');
+            $groupName = data_get($snapshot, 'group');
+            $shiftName = data_get($snapshot, 'shift');
+
+            if (! is_string($groupName) || trim($groupName) === '') {
+                $groupName = $route->staffGroup?->name ?? 'Grupo #'.$route->staff_group_id;
+            }
+            if (! is_string($shiftName) || trim($shiftName) === '') {
+                $shiftName = $route->shift?->name ?? 'Turno #'.$route->shift_id;
+            }
+
+            return [
+                'id' => $route->id,
+                'group' => $groupName,
+                'shift' => $shiftName,
+                'holiday_authorized' => ! empty($holidayWork),
+                'authorized_by' => $authorNames[$authorizedById($route) ?? 0] ?? null,
+            ];
+        };
         $issues = [];
         if ($editing && $omittedDuplicates) {
             $issues[] = ['person' => $group->name, 'reason' => 'Ya existe un recorrido de este grupo en la fecha seleccionada',
@@ -193,7 +215,7 @@ class ProgrammingService
         }
 
         return Programming::query()
-            ->with(['shift:id,start_time,end_time', 'employees:id'])
+            ->with(['shift:id,name,start_time,end_time', 'staffGroup:id,name', 'employees:id'])
             ->where('status', '!=', Programming::STATUS_CANCELLED)
             ->whereDate('date', '>=', CarbonImmutable::parse($startDate)->subDay()->toDateString())
             ->whereDate('date', '<=', CarbonImmutable::parse($endDate)->addDay()->toDateString())
@@ -262,7 +284,7 @@ class ProgrammingService
         $firstDate = $targetDates->first();
         $lastDate = $targetDates->last();
         $routes = Programming::query()
-            ->with(['shift:id,start_time,end_time', 'employees:id'])
+            ->with(['shift:id,name,start_time,end_time', 'staffGroup:id,name', 'employees:id'])
             ->where('status', '!=', Programming::STATUS_CANCELLED)
             ->whereDate('date', '>=', $firstDate->subDay()->toDateString())
             ->whereDate('date', '<=', $lastDate->addDay()->toDateString())
