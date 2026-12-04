@@ -1058,6 +1058,48 @@ class ProgrammingBackendTest extends TestCase
         $this->assertSame(4, DB::table('programming_employees')->where('employee_id', $secondHelper->id)->count());
     }
 
+    public function test_bulk_check_reports_invalid_group_without_aborting_other_groups(): void
+    {
+        $secondVehicle = $this->alternativeVehicle('Recolector segundo', 'RSU-SECOND', 'SEC-001');
+        $invalidGroup = StaffGroup::create([
+            'name' => 'Equipo con rol incorrecto',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $this->group->shift_id,
+            'vehicle_id' => $secondVehicle->id,
+            // El ayudante no puede ocupar el puesto de conductor.
+            'driver_id' => $this->helper->id,
+            'state' => true,
+        ]);
+        $this->copyWorkingDaysTo($invalidGroup);
+
+        $response = $this->postJson(route('programming.bulk.check'), [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id],
+            'excluded_holidays' => [],
+            'groups' => [
+                [
+                    'staff_group_id' => $invalidGroup->id,
+                    'vehicle_id' => $secondVehicle->id,
+                    'driver_id' => $this->helper->id,
+                    'helpers' => [],
+                ],
+                [
+                    'staff_group_id' => $this->group->id,
+                    'vehicle_id' => $this->group->vehicle_id,
+                    'driver_id' => $this->driver->id,
+                    'helpers' => [],
+                ],
+            ],
+        ])->assertOk()->assertJsonPath('valid', false)
+            ->assertJsonPath('reports.0.group_id', $invalidGroup->id)
+            ->assertJsonPath('reports.1.group_id', $this->group->id);
+
+        $this->assertNotEmpty($response->json('reports.0.errors'));
+        $this->assertSame([], $response->json('reports.1.errors'));
+        $this->assertSame(0, Programming::count(), 'La consulta de disponibilidad no debe registrar programaciones.');
+    }
+
     public function test_bulk_check_rejects_repeated_people_and_vehicle_capacity_overflow(): void
     {
         $repeatedHelperPayload = [
