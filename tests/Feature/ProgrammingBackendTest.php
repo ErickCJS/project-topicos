@@ -1041,6 +1041,7 @@ class ProgrammingBackendTest extends TestCase
         $this->copyWorkingDaysTo($secondGroup);
         $payload = [
             'start_date' => '2026-11-02', 'end_date' => '2026-11-08', 'excluded_holidays' => [],
+            'selected_shift_ids' => [$this->group->shift_id, $secondShift->id],
             'groups' => [
                 ['staff_group_id' => $this->group->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $this->driver->id, 'helpers' => []],
                 ['staff_group_id' => $secondGroup->id, 'vehicle_id' => $secondVehicle->id, 'driver_id' => $secondDriver->id, 'helpers' => [$secondHelper->id]],
@@ -1048,12 +1049,193 @@ class ProgrammingBackendTest extends TestCase
         ];
 
         $check = $this->postJson(route('programming.bulk.check'), $payload)->assertOk()->assertJsonPath('valid', true);
-        $this->postJson(route('programming.bulk.generate'), [...$payload, 'validation_token' => $check->json('validation_token')])
-            ->assertOk()->assertJsonPath('ids.0', 1);
+        $generated = $this->postJson(route('programming.bulk.generate'), [...$payload, 'validation_token' => $check->json('validation_token')])
+            ->assertOk()->assertJsonPath('ids.0', 1)->assertJsonPath('created_count', 8);
+        $this->assertCount(8, $generated->json('ids'));
 
         $this->assertSame(4, DB::table('programming_employees')->where('employee_id', $this->driver->id)->count());
         $this->assertSame(4, DB::table('programming_employees')->where('employee_id', $secondDriver->id)->count());
         $this->assertSame(4, DB::table('programming_employees')->where('employee_id', $secondHelper->id)->count());
+    }
+
+    public function test_bulk_check_rejects_repeated_people_and_vehicle_capacity_overflow(): void
+    {
+        $repeatedHelperPayload = [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id],
+            'excluded_holidays' => [],
+            'groups' => [[
+                'staff_group_id' => $this->group->id,
+                'vehicle_id' => $this->group->vehicle_id,
+                'driver_id' => $this->driver->id,
+                'helpers' => [$this->helper->id, $this->helper->id],
+            ]],
+        ];
+
+        $repeatedResponse = $this->postJson(route('programming.bulk.check'), $repeatedHelperPayload)->assertUnprocessable();
+        $this->assertStringContainsString('repetido dentro del mismo grupo', $repeatedResponse->json('errors.programming.0'));
+
+        $secondHelper = $this->employee(2);
+        $thirdHelper = $this->employee(2);
+        $overflowPayload = $repeatedHelperPayload;
+        $overflowPayload['groups'][0]['helpers'] = [$this->helper->id, $secondHelper->id, $thirdHelper->id];
+
+        $overflowResponse = $this->postJson(route('programming.bulk.check'), $overflowPayload)->assertUnprocessable();
+        $this->assertStringContainsString('supera la capacidad del vehículo', $overflowResponse->json('errors.programming.0'));
+    }
+
+    public function test_bulk_context_returns_turns_from_database_and_reports_incomplete_group_relations(): void
+    {
+        $newShift = Shift::create(['name' => 'Turno dinámico de prueba', 'start_time' => '14:00', 'end_time' => '22:00']);
+        $incompleteGroup = StaffGroup::create([
+            'name' => 'Equipo sin conductor',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $this->group->shift_id,
+            'vehicle_id' => $this->group->vehicle_id,
+            'driver_id' => null,
+            'state' => true,
+        ]);
+        $incompleteGroup->days()->create(['day' => 1]);
+
+        $response = $this->postJson(route('programming.bulk.context'), [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-03',
+        ])->assertOk()
+            ->assertJsonFragment([
+                'id' => $newShift->id,
+                'name' => 'Turno dinámico de prueba',
+                'start_time' => '14:00',
+                'end_time' => '22:00',
+                'state' => null,
+            ])
+            ->assertJsonPath('groups.0.shift_id', $this->group->shift_id)
+            ->assertJsonPath('groups.0.capacity', 3)
+            ->assertJsonPath('groups.0.configuration_issues', []);
+
+        $reportedGroup = collect($response->json('groups'))->firstWhere('id', $incompleteGroup->id);
+        $this->assertNull($reportedGroup['driver_id']);
+        $this->assertContains('Falta el conductor asociado.', $reportedGroup['configuration_issues']);
+    }
+
+    public function test_bulk_check_requires_each_group_turn_to_be_selected(): void
+    {
+        $otherShift = Shift::create(['name' => 'Turno no seleccionado', 'start_time' => '14:00', 'end_time' => '22:00']);
+        $payload = [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$otherShift->id],
+            'excluded_holidays' => [],
+            'groups' => [[
+                'staff_group_id' => $this->group->id,
+                'vehicle_id' => $this->group->vehicle_id,
+                'driver_id' => $this->driver->id,
+                'helpers' => [],
+            ]],
+        ];
+
+        $this->postJson(route('programming.bulk.check'), $payload)
+            ->assertUnprocessable()
+            ->assertJsonFragment(['El grupo Equipo registrado no pertenece a ninguno de los turnos seleccionados. Actualice la selección.']);
+    }
+
+    public function test_bulk_check_detects_resource_conflicts_between_overlapping_shift_intervals(): void
+    {
+        $overlappingShift = Shift::create(['name' => 'Turno traslapado masivo', 'start_time' => '13:00', 'end_time' => '20:00']);
+        $secondDriver = $this->employee(1);
+        $secondGroup = StaffGroup::create([
+            'name' => 'Equipo turno traslapado',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $overlappingShift->id,
+            'vehicle_id' => $this->group->vehicle_id,
+            'driver_id' => $secondDriver->id,
+            'state' => true,
+        ]);
+        $this->copyWorkingDaysTo($secondGroup);
+        $payload = [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id, $overlappingShift->id],
+            'excluded_holidays' => [],
+            'groups' => [
+                ['staff_group_id' => $this->group->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $this->driver->id, 'helpers' => []],
+                ['staff_group_id' => $secondGroup->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $this->driver->id, 'helpers' => []],
+            ],
+        ];
+
+        $response = $this->postJson(route('programming.bulk.check'), $payload)
+            ->assertOk()
+            ->assertJsonPath('valid', false);
+
+        $this->assertNotEmpty($response->json('reports.0.errors'));
+        $this->assertNotEmpty($response->json('reports.1.errors'));
+        $this->assertStringContainsString('también está asignado', $response->json('reports.1.errors.0.reason'));
+        $this->assertTrue(collect($response->json('reports.1.errors'))->contains(fn ($issue) => str_contains(strtolower($issue['reason']), 'persona')));
+    }
+
+    public function test_bulk_check_allows_adjacent_shift_intervals_to_share_resources(): void
+    {
+        $adjacentShift = Shift::create(['name' => 'Turno contiguo masivo', 'start_time' => '14:00', 'end_time' => '20:00']);
+        $secondDriver = $this->employee(1);
+        $secondGroup = StaffGroup::create([
+            'name' => 'Equipo turno contiguo',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $adjacentShift->id,
+            'vehicle_id' => $this->group->vehicle_id,
+            'driver_id' => $secondDriver->id,
+            'state' => true,
+        ]);
+        $this->copyWorkingDaysTo($secondGroup);
+        $payload = [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id, $adjacentShift->id],
+            'excluded_holidays' => [],
+            'groups' => [
+                ['staff_group_id' => $this->group->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $this->driver->id, 'helpers' => []],
+                ['staff_group_id' => $secondGroup->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $secondDriver->id, 'helpers' => []],
+            ],
+        ];
+
+        $this->postJson(route('programming.bulk.check'), $payload)
+            ->assertOk()
+            ->assertJsonPath('valid', true);
+    }
+
+    public function test_bulk_check_detects_overnight_resource_conflicts_on_the_next_calendar_date(): void
+    {
+        $overnightShift = Shift::create(['name' => 'Turno nocturno masivo', 'start_time' => '22:00', 'end_time' => '02:00']);
+        $earlyShift = Shift::create(['name' => 'Turno temprano masivo', 'start_time' => '01:00', 'end_time' => '04:00']);
+        $this->group->update(['shift_id' => $overnightShift->id]);
+        $this->group->days()->delete();
+        $this->group->days()->create(['day' => 1]);
+        $secondDriver = $this->employee(1);
+        $secondGroup = StaffGroup::create([
+            'name' => 'Equipo temprano masivo',
+            'zone_id' => $this->group->zone_id,
+            'shift_id' => $earlyShift->id,
+            'vehicle_id' => $this->group->vehicle_id,
+            'driver_id' => $secondDriver->id,
+            'state' => true,
+        ]);
+        $secondGroup->days()->create(['day' => 2]);
+        $payload = [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-03',
+            'selected_shift_ids' => [$overnightShift->id, $earlyShift->id],
+            'excluded_holidays' => [],
+            'groups' => [
+                ['staff_group_id' => $this->group->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $this->driver->id, 'helpers' => []],
+                ['staff_group_id' => $secondGroup->id, 'vehicle_id' => $this->group->vehicle_id, 'driver_id' => $secondDriver->id, 'helpers' => []],
+            ],
+        ];
+
+        $response = $this->postJson(route('programming.bulk.check'), $payload)
+            ->assertOk()
+            ->assertJsonPath('valid', false);
+
+        $this->assertNotEmpty($response->json('reports.0.errors'));
+        $this->assertNotEmpty($response->json('reports.1.errors'));
     }
 
     public function test_group_changes_after_validation_require_a_new_check(): void

@@ -18,6 +18,7 @@ use App\Services\ProgrammingReschedulingService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Yajra\DataTables\Facades\DataTables;
@@ -105,35 +106,106 @@ class ProgrammingController extends Controller
     /** Data for the modal. It intentionally reads configuration but never writes it. */
     public function bulkContext(Request $request)
     {
-        $dates = $request->validate(['start_date' => ['required','date_format:Y-m-d','after_or_equal:'.today('America/Lima')->toDateString()], 'end_date' => ['required','date_format:Y-m-d','after_or_equal:start_date']]);
-        $groups = StaffGroup::with(['zone','shift','vehicle','driver','helpers','days'])->where('state', true)->orderBy('name')->get();
+        $dates = $request->validate([
+            'start_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.today('America/Lima')->toDateString()],
+            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+        ]);
+        $statusColumn = collect(['state', 'is_active', 'active'])
+            ->first(fn (string $column) => Schema::hasColumn('shifts', $column));
+        $shiftColumns = ['id', 'name', 'start_time', 'end_time'];
+        if ($statusColumn) {
+            $shiftColumns[] = $statusColumn;
+        }
+        $shiftsQuery = Shift::query()->orderBy('name')->orderBy('id');
+        if ($statusColumn) {
+            $shiftsQuery->where($statusColumn, true);
+        }
+        $shifts = $shiftsQuery->get($shiftColumns)->map(fn (Shift $shift) => [
+            'id' => (int) $shift->id,
+            'name' => $shift->name,
+            'start_time' => substr((string) $shift->start_time, 0, 5),
+            'end_time' => substr((string) $shift->end_time, 0, 5),
+            'state' => $statusColumn ? (bool) $shift->{$statusColumn} : null,
+        ])->values();
+
+        $people = Employee::with(['contracts', 'vacations'])->where('status', 'Activo')
+            ->orderBy('last_name')->orderBy('first_name')->get()
+            ->filter(function (Employee $person) use ($dates) {
+                $hasContract = $person->contracts->contains(fn ($contract) => $contract->is_active && ! $contract->cancelled_at
+                    && $contract->start_date->toDateString() <= $dates['start_date']
+                    && (! $contract->end_date || $contract->end_date->toDateString() >= $dates['end_date']));
+                $hasVacation = $person->vacations->contains(fn ($vacation) => $vacation->status === 'Aprobada' && $vacation->start_date && $vacation->end_date
+                    && $vacation->start_date->toDateString() <= $dates['end_date'] && $vacation->end_date->toDateString() >= $dates['start_date']);
+
+                return $hasContract && ! $hasVacation;
+            })->map(fn ($person) => [
+                'id' => (int) $person->id,
+                'name' => trim($person->first_name.' '.$person->last_name),
+                'dni' => $person->dni,
+                'is_driver' => (int) $person->employee_type_id === 1,
+            ])->values();
+        $groups = StaffGroup::with(['zone', 'shift', 'vehicle', 'driver', 'helpers', 'days'])
+            ->where('state', true)->orderBy('name')->get();
         return response()->json([
+            'shifts' => $shifts,
             'holidays' => Holiday::where('state', true)->whereBetween('date', [$dates['start_date'], $dates['end_date']])->orderBy('date')->get()->map(fn ($h) => ['date' => $h->date->toDateString(), 'name' => $h->name]),
-            'groups' => $groups->map(fn ($g) => ['id'=>$g->id,'name'=>$g->name,'zone'=>$g->zone->name,'shift'=>$g->shift->name,'shift_id'=>$g->shift_id,'days'=>$g->days->pluck('day')->values(), 'vehicle_id'=>$g->vehicle_id,'driver_id'=>$g->driver_id,'helpers'=>$g->helpers->pluck('id')->values(), 'capacity'=>(int)$g->vehicle->occupats_capacity]),
+            'groups' => $groups->map(function (StaffGroup $group) use ($statusColumn) {
+                $issues = [];
+                if (! $group->zone) {
+                    $issues[] = 'Falta la zona asociada.';
+                }
+                if (! $group->shift) {
+                    $issues[] = 'Falta el turno asociado.';
+                } elseif ($statusColumn && ! (bool) $group->shift->{$statusColumn}) {
+                    $issues[] = 'El turno asociado está inactivo.';
+                }
+                if (! $group->vehicle) {
+                    $issues[] = 'Falta el vehículo asociado.';
+                }
+                if (! $group->driver) {
+                    $issues[] = 'Falta el conductor asociado.';
+                }
+                if ($group->days->isEmpty()) {
+                    $issues[] = 'El grupo no tiene días laborales configurados.';
+                }
+
+                return [
+                    'id' => (int) $group->id,
+                    'name' => $group->name,
+                    'zone' => $group->zone?->name,
+                    'shift' => $group->shift?->name,
+                    'shift_id' => $group->shift_id ? (int) $group->shift_id : null,
+                    'shift_start_time' => $group->shift ? substr((string) $group->shift->start_time, 0, 5) : null,
+                    'shift_end_time' => $group->shift ? substr((string) $group->shift->end_time, 0, 5) : null,
+                    'days' => $group->days->pluck('day')->map(fn ($day) => (int) $day)->values(),
+                    'vehicle_id' => $group->vehicle_id ? (int) $group->vehicle_id : null,
+                    'driver_id' => $group->driver_id ? (int) $group->driver_id : null,
+                    'helpers' => $group->helpers->pluck('id')->map(fn ($id) => (int) $id)->values(),
+                    'capacity' => $group->vehicle ? (int) $group->vehicle->occupats_capacity : null,
+                    'configuration_issues' => array_values(array_unique($issues)),
+                ];
+            })->values(),
             'vehicles' => Vehicle::orderBy('name')->get(['id','code','name','plate','occupats_capacity']),
             // Solo se muestra personal disponible para el período solicitado. La
             // validación final se repite por grupo y fecha antes de guardar.
-            'people' => Employee::with(['contracts', 'vacations'])->where('status','Activo')->orderBy('last_name')->orderBy('first_name')->get()
-                ->filter(function (Employee $person) use ($dates) {
-                    $hasContract = $person->contracts->contains(fn ($contract) => $contract->is_active && ! $contract->cancelled_at
-                        && $contract->start_date->toDateString() <= $dates['start_date']
-                        && (! $contract->end_date || $contract->end_date->toDateString() >= $dates['end_date']));
-                    $hasVacation = $person->vacations->contains(fn ($vacation) => $vacation->status === 'Aprobada' && $vacation->start_date && $vacation->end_date
-                        && $vacation->start_date->toDateString() <= $dates['end_date'] && $vacation->end_date->toDateString() >= $dates['start_date']);
-                    return $hasContract && ! $hasVacation;
-                })->map(fn ($p) => ['id'=>$p->id,'name'=>trim($p->first_name.' '.$p->last_name),'dni'=>$p->dni,'is_driver'=>(int)$p->employee_type_id === 1])->values(),
+            'people' => $people,
         ]);
     }
 
     public function bulkCheck(Request $request)
     {
         $data = $this->validatedBulk($request);
-        $reports = []; $valid = true; $reservations = []; $totalDates = 0;
+        $reports = [];
+        $reservations = [];
+        $totalDates = 0;
+
         foreach ($data['groups'] as $item) {
             $result = $this->service->inspect($this->bulkItem($data, $item));
             $index = count($reports);
-            $issues = $result['issues'];
-            $warnings = collect($result['omittedDuplicates'])->map(fn ($d) => ['reason'=>'Ya existe una programación previa','dates'=>[$d]])->values()->all();
+            $warnings = collect($result['omittedDuplicates'])
+                ->map(fn ($date) => ['reason' => 'Ya existe una programación previa', 'dates' => [$date]])
+                ->values()->all();
+
             if (! count($result['dates'])) {
                 if ($result['omittedHolidays']) {
                     $warnings[] = ['reason' => 'Este grupo no se programará porque sus fechas laborales son feriados excluidos', 'dates' => $result['omittedHolidays']];
@@ -147,41 +219,119 @@ class ProgrammingController extends Controller
                     $warnings[] = ['reason' => 'Este grupo no se programará en este rango; trabaja: '.$workdays, 'dates' => []];
                 }
             }
+
             $totalDates += count($result['dates']);
-            $reports[] = ['group_id'=>$item['staff_group_id'], 'errors'=>$issues, 'warnings'=>$warnings, 'dates'=>$result['dates']];
-            foreach ($result['dates'] as $date) foreach (array_merge(['v:'.$item['vehicle_id']], array_map(fn ($id) => 'p:'.$id, array_merge([$item['driver_id']], $item['helpers']))) as $resource) {
-                $key = $date.':'.(int) ($item['shift_id'] ?? $result['group']->shift_id).':'.$resource;
-                $resourceName = str_starts_with($resource, 'v:')
-                    ? ($result['vehicle']->name.' · '.$result['vehicle']->plate)
-                    : $this->service->name($result['people'][(int) substr($resource, 2)]);
-                if (isset($reservations[$key])) {
-                    $other = $reservations[$key];
-                    $type = str_starts_with($resource, 'v:') ? 'El vehículo' : 'La persona';
-                    $reports[$index]['errors'][] = ['reason'=>$type.' '.$resourceName.' también está asignado al grupo '.$other['group'], 'dates'=>[$date]];
-                    $reports[$other['index']]['errors'][] = ['reason'=>$type.' '.$resourceName.' también está asignado al grupo '.$result['group']->name, 'dates'=>[$date]];
-                } else {
-                    $reservations[$key] = ['index'=>$index, 'group'=>$result['group']->name];
+            $reports[] = ['group_id' => $item['staff_group_id'], 'errors' => $result['issues'], 'warnings' => $warnings, 'dates' => $result['dates']];
+            $shift = $result['group']->shift;
+            if (! $shift) {
+                $reports[$index]['errors'][] = ['reason' => 'El grupo no tiene un turno válido asociado.', 'dates' => $result['dates']];
+                continue;
+            }
+
+            $resources = array_merge(
+                [['key' => 'vehicle:'.$item['vehicle_id'], 'name' => $result['vehicle']->name.' · '.$result['vehicle']->plate, 'type' => 'El vehículo']],
+                collect(array_merge([$item['driver_id']], $item['helpers']))
+                    ->map(function (int $employeeId) use ($result) {
+                        $person = $result['people']->get($employeeId);
+
+                        return [
+                            'key' => 'employee:'.$employeeId,
+                            'name' => $person ? $this->service->name($person) : 'personal seleccionado',
+                            'type' => 'La persona',
+                        ];
+                    })->all(),
+            );
+
+            foreach ($result['dates'] as $date) {
+                [$start, $end] = $this->service->interval(CarbonImmutable::parse($date), $shift);
+                foreach ($resources as $resource) {
+                    foreach ($reservations[$resource['key']] ?? [] as $reserved) {
+                        if ($start >= $reserved['end'] || $reserved['start'] >= $end) {
+                            continue;
+                        }
+
+                        $reports[$index]['errors'][] = [
+                            'reason' => $resource['type'].' '.$resource['name'].' también está asignado al grupo '.$reserved['group'],
+                            'dates' => [$date],
+                            'routes' => [['group' => $reserved['group'], 'shift' => $reserved['shift']]],
+                        ];
+                        $reports[$reserved['index']]['errors'][] = [
+                            'reason' => $resource['type'].' '.$resource['name'].' también está asignado al grupo '.$result['group']->name,
+                            'dates' => [$reserved['date']],
+                            'routes' => [['group' => $result['group']->name, 'shift' => $shift->name]],
+                        ];
+                    }
+
+                    $reservations[$resource['key']][] = [
+                        'index' => $index,
+                        'group' => $result['group']->name,
+                        'shift' => $shift->name,
+                        'date' => $date,
+                        'start' => $start,
+                        'end' => $end,
+                    ];
                 }
             }
-            $valid = $valid && ! count($issues);
         }
-        $valid = $valid && $totalDates > 0 && ! collect($reports)->contains(fn ($report) => count($report['errors']));
-        $token = null;
-        if ($valid) { $token = Str::random(64); $request->session()->put('programming.bulk', ['token'=>$token,'hash'=>$this->fingerprint($data),'expires'=>now()->addMinutes(15)->timestamp]); }
-        else { $request->session()->forget('programming.bulk'); }
-        return response()->json(['valid'=>$valid, 'reports'=>$reports, 'validation_token'=>$token, 'message'=>$totalDates ? null : 'No hay fechas programables para los turnos y el período seleccionados.']);
-    }
 
+        $valid = $totalDates > 0 && ! collect($reports)->contains(fn ($report) => count($report['errors']));
+        $token = null;
+        if ($valid) {
+            $token = Str::random(64);
+            $request->session()->put('programming.bulk', [
+                'token' => $token,
+                'hash' => $this->fingerprint($data),
+                'expires' => now()->addMinutes(15)->timestamp,
+            ]);
+        } else {
+            $request->session()->forget('programming.bulk');
+        }
+
+        return response()->json([
+            'valid' => $valid,
+            'reports' => $reports,
+            'validation_token' => $token,
+            'created_count' => 0,
+            'message' => $totalDates ? null : 'No hay fechas programables para los turnos y el período seleccionados.',
+        ]);
+    }
     public function bulkGenerate(Request $request)
     {
         $data = $this->validatedBulk($request);
         $saved = $request->session()->get('programming.bulk');
-        if (! $saved || $saved['expires'] < now()->timestamp || ! hash_equals($saved['token'], (string) $request->input('validation_token')) || ! hash_equals($saved['hash'], $this->fingerprint($data))) $this->reject('Valide nuevamente la programación masiva antes de generarla.');
-        $ids = DB::transaction(function () use ($data, $request) { $ids=[]; foreach ($data['groups'] as $item) { $itemData = $this->bulkItem($data, $item); if (! $this->service->inspect($itemData)['dates']) continue; $out=$this->service->save($itemData, (int)$request->user()->id); $ids=array_merge($ids,$out['created_ids']); } return $ids; }, 3);
-        $request->session()->forget('programming.bulk');
-        return response()->json(['message'=>count($ids).' programación(es) creada(s).', 'ids'=>$ids]);
-    }
+        if (! $saved || $saved['expires'] < now()->timestamp
+            || ! hash_equals($saved['token'], (string) $request->input('validation_token'))
+            || ! hash_equals($saved['hash'], $this->fingerprint($data))) {
+            $this->reject('Valide nuevamente la programación masiva antes de generarla.');
+        }
 
+        $ids = DB::transaction(function () use ($data, $request) {
+            $ids = [];
+            foreach ($data['groups'] as $item) {
+                $itemData = $this->bulkItem($data, $item);
+                $inspection = $this->service->inspect($itemData);
+                if (! $inspection['dates']) {
+                    continue;
+                }
+                $saved = $this->service->save($itemData, (int) $request->user()->id);
+                $ids = array_merge($ids, $saved['created_ids']);
+            }
+
+            return $ids;
+        }, 3);
+
+        if (! $ids) {
+            $this->reject('La validación ya no encontró programaciones disponibles para crear. Consulte nuevamente el período.');
+        }
+
+        $request->session()->forget('programming.bulk');
+
+        return response()->json([
+            'message' => count($ids).' programación(es) creada(s).',
+            'created_count' => count($ids),
+            'ids' => $ids,
+        ]);
+    }
     public function bulkUndo(Request $request)
     {
         $ids = $request->validate(['ids'=>['required','array','min:1','max:1000'], 'ids.*'=>['integer','distinct','exists:programmings,id']])['ids'];
@@ -624,10 +774,21 @@ class ProgrammingController extends Controller
     private function validatedBulk(Request $request): array
     {
         $data = $request->validate([
-            'start_date'=>['required','date_format:Y-m-d','after_or_equal:'.today('America/Lima')->toDateString()], 'end_date'=>['required','date_format:Y-m-d','after_or_equal:start_date'],
-            'excluded_holidays'=>['sometimes','array'], 'excluded_holidays.*'=>['date_format:Y-m-d','distinct'],
-            'groups'=>['required','array','min:1'], 'groups.*.staff_group_id'=>['required','integer','distinct','exists:staff_groups,id'], 'groups.*.vehicle_id'=>['required','integer','exists:vehicles,id'], 'groups.*.driver_id'=>['required','integer','exists:employees,id'], 'groups.*.helpers'=>['present','array'], 'groups.*.helpers.*'=>['integer','exists:employees,id'],
+            'start_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.today('America/Lima')->toDateString()],
+            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+            'selected_shift_ids' => ['required', 'array', 'min:1'],
+            'selected_shift_ids.*' => ['required', 'integer', 'distinct', 'exists:shifts,id'],
+            'excluded_holidays' => ['sometimes', 'array'],
+            'excluded_holidays.*' => ['date_format:Y-m-d', 'distinct'],
+            'groups' => ['required', 'array', 'min:1'],
+            'groups.*.staff_group_id' => ['required', 'integer', 'distinct', 'exists:staff_groups,id'],
+            'groups.*.vehicle_id' => ['required', 'integer', 'exists:vehicles,id'],
+            'groups.*.driver_id' => ['required', 'integer', 'exists:employees,id'],
+            'groups.*.helpers' => ['present', 'array'],
+            'groups.*.helpers.*' => ['integer', 'exists:employees,id'],
         ], [
+            'selected_shift_ids.required' => 'Seleccione al menos un turno.',
+            'selected_shift_ids.min' => 'Seleccione al menos un turno.',
             'groups.required' => 'Debe incluir al menos un grupo de trabajo.',
             'groups.*.staff_group_id.required' => 'El grupo de trabajo es obligatorio.',
             'groups.*.staff_group_id.exists' => 'El grupo de trabajo seleccionado no existe.',
@@ -641,27 +802,67 @@ class ProgrammingController extends Controller
             'end_date.required' => 'La fecha de fin es obligatoria.',
             'end_date.after_or_equal' => 'La fecha final no puede ser anterior a la fecha inicial.',
         ]);
-        if (CarbonImmutable::parse($data['start_date'])->diffInDays(CarbonImmutable::parse($data['end_date'])) > 365) $this->reject('Seleccione un período máximo de 366 días por operación.');
+
+        if (CarbonImmutable::parse($data['start_date'])->diffInDays(CarbonImmutable::parse($data['end_date'])) > 365) {
+            $this->reject('Seleccione un período máximo de 366 días por operación.');
+        }
+
+        $data['selected_shift_ids'] = array_values(array_unique(array_map('intval', $data['selected_shift_ids'])));
+        sort($data['selected_shift_ids']);
         $data['excluded_holidays'] = $data['excluded_holidays'] ?? [];
-        foreach ($data['groups'] as &$group) {
-            $group['helpers']=array_map('intval',$group['helpers']); $group['staff_group_id']=(int)$group['staff_group_id']; $group['vehicle_id']=(int)$group['vehicle_id']; $group['driver_id']=(int)$group['driver_id'];
-            $groupName = StaffGroup::find($group['staff_group_id'])?->name ?? 'seleccionado';
-            $repeated = collect($group['helpers'])->duplicates()->first();
+        sort($data['excluded_holidays']);
+
+        $statusColumn = collect(['state', 'is_active', 'active'])
+            ->first(fn (string $column) => Schema::hasColumn('shifts', $column));
+        $availableShifts = Shift::query()->whereIn('id', $data['selected_shift_ids'])
+            ->when($statusColumn, fn ($query) => $query->where($statusColumn, true))
+            ->pluck('id')->map(fn ($id) => (int) $id)->all();
+        if (count($availableShifts) !== count($data['selected_shift_ids'])) {
+            $this->reject('Uno de los turnos seleccionados ya no existe o está inactivo. Actualice la lista de turnos.');
+        }
+
+        foreach ($data['groups'] as &$item) {
+            $item['helpers'] = array_map('intval', $item['helpers']);
+            $item['staff_group_id'] = (int) $item['staff_group_id'];
+            $item['vehicle_id'] = (int) $item['vehicle_id'];
+            $item['driver_id'] = (int) $item['driver_id'];
+            $group = StaffGroup::with(['zone', 'shift', 'days'])->findOrFail($item['staff_group_id']);
+            $groupName = $group->name;
+
+            if (! $group->state) {
+                $this->reject('El grupo '.$groupName.' está inactivo y no se puede programar.');
+            }
+            if (! $group->zone) {
+                $this->reject('El grupo '.$groupName.' no tiene una zona asociada. Corrija el grupo antes de programarlo.');
+            }
+            if (! $group->shift) {
+                $this->reject('El grupo '.$groupName.' no tiene un turno asociado. Corrija el grupo antes de programarlo.');
+            }
+            if (! in_array((int) $group->shift_id, $data['selected_shift_ids'], true)) {
+                $this->reject('El grupo '.$groupName.' no pertenece a ninguno de los turnos seleccionados. Actualice la selección.');
+            }
+            if ($group->days->isEmpty()) {
+                $this->reject('El grupo '.$groupName.' no tiene días laborales configurados. Corrija el grupo antes de programarlo.');
+            }
+
+            $repeated = collect($item['helpers'])->duplicates()->first();
             if ($repeated !== null) {
                 $employee = Employee::find($repeated);
                 $this->reject('Grupo '.$groupName.': el ayudante '.($employee ? $this->service->name($employee) : 'seleccionado').' está repetido dentro del mismo grupo.');
             }
-            if (in_array($group['driver_id'], $group['helpers'], true)) {
-                $employee = Employee::find($group['driver_id']);
+            if (in_array($item['driver_id'], $item['helpers'], true)) {
+                $employee = Employee::find($item['driver_id']);
                 $this->reject('Grupo '.$groupName.': '.($employee ? $this->service->name($employee) : 'la persona seleccionada').' no puede ser conductor y ayudante a la vez.');
             }
-            $vehicle = Vehicle::findOrFail($group['vehicle_id']);
+
+            $vehicle = Vehicle::findOrFail($item['vehicle_id']);
             $maximumHelpers = max(0, (int) $vehicle->occupats_capacity - 1);
-            if (count($group['helpers']) > $maximumHelpers) {
+            if (count($item['helpers']) > $maximumHelpers) {
                 $this->reject('El grupo '.$groupName.' supera la capacidad del vehículo. Se permiten como máximo '.$maximumHelpers.' ayudante(s).');
             }
         }
-        unset($group); sort($data['excluded_holidays']);
+        unset($item);
+
         return $data;
     }
     private function bulkItem(array $bulk, array $item): array

@@ -1,28 +1,504 @@
-/* Modal de programación masiva: Bootstrap + fetch, sin jQuery. */
+/* Bulk scheduling modal with dynamic turn filters and stale-request protection. */
 document.addEventListener('DOMContentLoaded', () => {
- const modalEl=document.querySelector('#bulkProgrammingModal'),open=document.querySelector('#bulkProgramming');if(!modalEl||!open)return;
- const modal=bootstrap.Modal.getOrCreateInstance(modalEl),$=s=>document.querySelector(s),csrf=document.querySelector('meta[name="csrf-token"]')?.content||document.querySelector('[name="_token"]')?.value;
- let source=null,token=null,shifts=['Mañana','Tarde','Noche'],reports=[];
- const esc=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
- const fail=e=>Swal.fire({icon:'error',title:'No se pudo completar la operación',text:e?.message||'Revise los datos e inténtelo nuevamente.'});
- async function call(path,body){const r=await fetch(`/admin/programming/bulk/${path}`,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':csrf},body:JSON.stringify(body)}),d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(Object.values(d.errors||{}).flat()[0]||d.message||'Ocurrió un error inesperado.');return d}
- const choices=(rows,value,type)=>rows.filter(x=>type==='vehicle'||(type==='driver'?x.is_driver:!x.is_driver)).map(x=>`<option value="${x.id}" ${+x.id===+value?'selected':''}>${esc(type==='vehicle'?`${x.code} · ${x.name} · ${x.plate}`:`${x.dni} — ${x.name}`)}</option>`).join('');
- const state=g=>reports.find(r=>+r.group_id===+g.id)||{errors:[],warnings:[]};
- const pendingIssues=g=>{const issues=[];if(!source.vehicles.some(v=>+v.id===+g.vehicle_id))issues.push({reason:'Falta asignar un vehículo válido',dates:[]});if(!source.people.some(p=>+p.id===+g.driver_id&&p.is_driver))issues.push({reason:'Falta asignar un conductor válido',dates:[]});const helpers=g.helpers.filter(Boolean).map(Number),required=Math.max(0,+g.capacity-1),assigned=helpers.length;if(assigned<required)issues.push({reason:`Faltan ${required-assigned} ayudante(s) por asignar`,dates:[]});const duplicate=helpers.find((id,index)=>helpers.indexOf(id)!==index);if(duplicate)issues.push({reason:`Ayudante repetido: ${source.people.find(p=>+p.id===duplicate)?.name||'selección inválida'}`,dates:[]});return issues};
- function matches(g){return shifts.includes(g.shift)}
- function render(){if(!source)return;const list=source.groups.filter(matches),errors=reports.reduce((n,r)=>n+r.errors.length,0),warnings=reports.reduce((n,r)=>n+r.warnings.length,0);$('#bulkConflictHint').textContent=reports.length?`${errors} conflicto(s) bloqueante(s) y ${warnings} advertencia(s). Cada grupo afectado está marcado y explica qué corregir.`:`${source.groups.length} grupo(s) cargado(s). Puedes ajustar asignaciones antes de validar.`;
-  $('#bulkHolidays').innerHTML=source.holidays.length?source.holidays.map(h=>`<div class="form-check"><input class="form-check-input bulk-holiday" type="checkbox" value="${h.date}" id="holiday-${h.date}" ${source.excluded.includes(h.date)?'checked':''}><label class="form-check-label" for="holiday-${h.date}">${esc(h.date)} · ${esc(h.name)} <small class="text-muted">(no programar)</small></label></div>`).join(''):'<span class="text-muted small">No hay feriados registrados en este rango.</span>';
-  $('#bulkGroups').innerHTML=list.map(g=>{const result=state(g),r={...result,errors:[...pendingIssues(g),...result.errors]},cardClass=r.errors.length?'is-invalid':reports.length?'is-ready':'is-pending',routeInfo=x=>(x.routes||[]).map(route=>`<br><small><strong>Se cruza con:</strong> ${esc(route.group)} · ${esc(route.shift)}</small>`).join(''),issues=r.errors.map(x=>`<li>${esc(x.reason)}${x.person?` — ${esc(x.person)}`:''}${x.dates?.length?`<br><small>Fechas: ${esc(x.dates.join(', '))}</small>`:''}${routeInfo(x)}</li>`).join(''),warnings=r.warnings.map(x=>`<li>${esc(x.reason)}<br><small>Fechas: ${esc((x.dates||[]).join(', '))}</small></li>`).join(''),selectedHelperIds=g.helpers.filter(Boolean).map(Number),helperOptions=slot=>choices(source.people.filter(person=>!person.is_driver&&(!selectedHelperIds.includes(+person.id)||+person.id===+g.helpers[slot])),g.helpers[slot],'helper'),clear=(type,value,slot='')=>value?`<button type="button" class="btn btn-link btn-sm text-secondary px-2 bulk-clear" data-clear="${type}" ${slot!==''?`data-slot="${slot}"`:''} title="Quitar asignación" aria-label="Quitar asignación"><i class="bi bi-x-lg"></i></button>`:'';return `<div class="col-lg-4 col-md-6"><article class="bulk-group-card ${cardClass}" data-group="${g.id}"><div class="bulk-group-head"><strong class="small">${esc(g.name)}</strong><span class="badge ${r.errors.length?'text-bg-danger':reports.length?'text-bg-success':'text-bg-primary'}">${r.errors.length?'Requiere corrección':reports.length?'Disponible':'Pendiente de validar'} · ${esc(g.shift)}</span></div><div class="bulk-group-body"><div class="bulk-meta"><div><strong>Zona:</strong> ${esc(g.zone)}</div><div><strong>Días:</strong> ${g.days.join(', ')}</div></div>${issues?`<div class="bulk-error mt-2"><strong><i class="bi bi-exclamation-triangle me-1"></i>Corrige esto:</strong><ul class="mb-0 ps-3">${issues}</ul></div>`:''}${warnings?`<div class="bulk-warning mt-2"><strong>Revisar:</strong><ul class="mb-0 ps-3">${warnings}</ul></div>`:''}<label class="form-label mt-2">Vehículo</label><div class="input-group input-group-sm"><select class="form-select bulk-vehicle"><option value="">Sin asignar</option>${choices(source.vehicles,g.vehicle_id,'vehicle')}</select>${clear('vehicle',g.vehicle_id)}</div><label class="form-label mt-2">Conductor</label><div class="input-group input-group-sm"><select class="form-select bulk-driver"><option value="">Sin asignar</option>${choices(source.people,g.driver_id,'driver')}</select>${clear('driver',g.driver_id)}</div><label class="form-label mt-2">Ayudantes</label>${Array.from({length:Math.max(0,g.capacity-1)},(_,i)=>`<div class="input-group input-group-sm mb-1"><select class="form-select bulk-helper" data-slot="${i}"><option value="">Sin asignar</option>${helperOptions(i)}</select>${clear('helper',g.helpers[i],i)}</div>`).join('')}</div></article></div>`}).join('')||'<div class="col-12 text-muted small">No hay grupos para los turnos seleccionados.</div>'}
- function data(){const selected=source.groups.filter(matches);if(!selected.length)throw new Error('Seleccione al menos un turno para programar.');for(const g of selected){const driver=source.people.find(p=>+p.id===+g.driver_id&&p.is_driver);if(!driver)throw new Error(`Grupo “${g.name}”: falta asignar un conductor válido. Selecciónalo en la tarjeta del grupo.`);const vehicle=source.vehicles.find(v=>+v.id===+g.vehicle_id);if(!vehicle)throw new Error(`Grupo “${g.name}”: falta asignar un vehículo válido.`);const missing=Math.max(0,+g.capacity-1)-g.helpers.filter(Boolean).length;if(missing>0)throw new Error(`Grupo “${g.name}”: faltan ${missing} ayudante(s) por asignar para completar el vehículo.`);const people=[+g.driver_id,...g.helpers.filter(Boolean).map(Number)],duplicate=people.find((id,index)=>people.indexOf(id)!==index);if(duplicate){const person=source.people.find(p=>+p.id===duplicate);throw new Error(`Grupo “${g.name}”: ${person?.name||'la persona seleccionada'} está repetida. Una persona no puede ser conductor y ayudante, ni ocupar dos plazas.`)}}return {start_date:$('#bulkStart').value,end_date:$('#bulkEnd').value,excluded_holidays:source.excluded,groups:selected.map(g=>({staff_group_id:g.id,vehicle_id:+g.vehicle_id,driver_id:+g.driver_id,helpers:g.helpers.filter(Boolean).map(Number)}))}}
- function reset(){token=null;reports=[];$('#bulkGenerate').disabled=true;$('#bulkReport').classList.add('d-none')}
- async function load(){if(!$('#bulkStart').value||!$('#bulkEnd').value)return fail(new Error('Seleccione la fecha de inicio y la fecha de fin.'));try{source=await call('context',{start_date:$('#bulkStart').value,end_date:$('#bulkEnd').value});source.excluded=[];shifts=['Mañana','Tarde','Noche'];document.querySelectorAll('#bulkShiftFilters input').forEach(x=>x.checked=true);reset();$('#bulkValidate').disabled=false;render()}catch(e){fail(e)}}
- function result(){ $('#bulkReport').classList.remove('d-none');$('#bulkReportItems').innerHTML=reports.map(r=>{const g=source.groups.find(x=>+x.id===+r.group_id),box=(items,kind,title)=>items.length?`<div class="${kind} mb-2"><strong>${title}</strong><ul class="mb-0 ps-3">${items.map(x=>`<li>${esc(x.reason)}${x.person?` — ${esc(x.person)}`:''}: ${esc((x.dates||[]).join(', '))}</li>`).join('')}</ul></div>`:'';return `<div class="bulk-report-card"><div class="bulk-report-head"><strong>${esc(g?.name||'Grupo')}</strong> · ${esc(g?.zone||'')} · ${esc(g?.shift||'')}</div><div class="bulk-report-body">${box(r.errors,'bulk-error','Corregir antes de generar')}${box(r.warnings,'bulk-warning','Advertencias')}${!r.errors.length?'<div class="bulk-success">No se encontraron conflictos bloqueantes.</div>':''}</div></div>`}).join('')}
- open.addEventListener('click',()=>modal.show());$('#bulkLoad').addEventListener('click',load);
- modalEl.addEventListener('hidden.bs.modal',()=>{source=null;token=null;reports=[];shifts=['Mañana','Tarde','Noche'];$('#bulkStart').value='';$('#bulkEnd').value='';$('#bulkHolidays').textContent='Seleccione un rango de fechas.';$('#bulkGroups').replaceChildren();$('#bulkReport').classList.add('d-none');$('#bulkReportItems').replaceChildren();$('#bulkValidate').disabled=true;$('#bulkGenerate').disabled=true;$('#bulkConflictHint').textContent='Cada tarjeta indicará directamente los conflictos que debes corregir.';document.querySelectorAll('#bulkShiftFilters input').forEach(input=>input.checked=true)});
- $('#bulkShiftFilters').addEventListener('change',e=>{if(!source)return;shifts=[...document.querySelectorAll('#bulkShiftFilters input:checked')].map(x=>x.value);render()});
- $('#bulkGroups').addEventListener('change',e=>{const card=e.target.closest('[data-group]');if(!card)return;const g=source.groups.find(x=>+x.id===+card.dataset.group);if(e.target.classList.contains('bulk-vehicle')){g.vehicle_id=+e.target.value||null;g.capacity=source.vehicles.find(v=>+v.id===+g.vehicle_id)?.occupats_capacity||0;g.helpers=g.helpers.slice(0,Math.max(0,g.capacity-1))}if(e.target.classList.contains('bulk-driver'))g.driver_id=+e.target.value||null;if(e.target.classList.contains('bulk-helper'))g.helpers[+e.target.dataset.slot]=+e.target.value||null;reset();render()});
- $('#bulkGroups').addEventListener('click',e=>{const button=e.target.closest('.bulk-clear');if(!button)return;const card=button.closest('[data-group]'),g=source.groups.find(x=>+x.id===+card.dataset.group);if(button.dataset.clear==='vehicle')g.vehicle_id=null;if(button.dataset.clear==='driver')g.driver_id=null;if(button.dataset.clear==='helper')g.helpers[+button.dataset.slot]=null;reset();render()});
- $('#bulkHolidays').addEventListener('change',e=>{if(!e.target.classList.contains('bulk-holiday'))return;source.excluded=[...document.querySelectorAll('.bulk-holiday:checked')].map(x=>x.value);reset()});
- $('#bulkValidate').addEventListener('click',async()=>{try{const r=await call('check',data());token=r.validation_token;reports=r.reports;render();result();$('#bulkGenerate').disabled=!r.valid;Swal.fire({icon:r.valid?'success':'warning',title:r.valid?'Disponibilidad validada':r.message?'No hay fechas para generar':'Hay conflictos por corregir',text:r.valid?'Ya puede generar la programación.':r.message||'Corrija los mensajes mostrados dentro de las tarjetas marcadas y vuelva a validar.'})}catch(e){fail(e)}});
- $('#bulkGenerate').addEventListener('click',async()=>{try{const r=await call('generate',{...data(),validation_token:token});$('#bulkGenerate').disabled=true;Swal.fire({icon:'success',title:'Programación masiva creada correctamente',text:r.message});window.jQuery?.('#programmingTable').DataTable?.().ajax.reload(null,false)}catch(e){fail(e)}});
+    const modalElement = document.querySelector('#bulkProgrammingModal');
+    const openButton = document.querySelector('#bulkProgramming');
+    if (!modalElement || !openButton) return;
+
+    const modal = bootstrap.Modal.getOrCreateInstance(modalElement);
+    const query = (selector) => document.querySelector(selector);
+    const csrf = document.querySelector('meta[name="csrf-token"]')?.content
+        || document.querySelector('[name="_token"]')?.value;
+    const elements = {
+        start: query('#bulkStart'),
+        end: query('#bulkEnd'),
+        load: query('#bulkLoad'),
+        filters: query('#bulkShiftFilters'),
+        holidays: query('#bulkHolidays'),
+        groups: query('#bulkGroups'),
+        hint: query('#bulkConflictHint'),
+        report: query('#bulkReport'),
+        reportItems: query('#bulkReportItems'),
+        validate: query('#bulkValidate'),
+        generate: query('#bulkGenerate'),
+    };
+
+    let source = null;
+    let validationToken = null;
+    let reports = [];
+    let selectedShiftIds = [];
+    let busy = false;
+    let contextVersion = 0;
+    const requests = new Map();
+
+    const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[character]);
+    const isArray = Array.isArray;
+    const isPositiveId = (value) => Number.isInteger(Number(value)) && Number(value) > 0;
+    const isNullableId = (value) => value === null || value === undefined || isPositiveId(value);
+    const isNullableText = (value) => value === null || value === undefined || typeof value === 'string';
+
+    function abortRequests() {
+        for (const controller of requests.values()) controller.abort();
+        requests.clear();
+    }
+
+    function invalidateValidation() {
+        validationToken = null;
+        reports = [];
+        elements.generate.disabled = true;
+        elements.report.classList.add('d-none');
+        elements.reportItems.replaceChildren();
+    }
+
+    function syncButtons() {
+        elements.load.disabled = busy;
+        elements.start.disabled = busy;
+        elements.end.disabled = busy;
+        elements.validate.disabled = busy || !source || !source.shifts.length;
+        elements.generate.disabled = busy || !validationToken;
+        elements.filters.querySelectorAll('input').forEach((input) => { input.disabled = busy; });
+        elements.groups.querySelectorAll('input, select, button').forEach((control) => { control.disabled = busy; });
+    }
+
+    function setBusy(value) {
+        busy = value;
+        syncButtons();
+    }
+
+    function operationMessage(error, operation) {
+        const label = { context: 'consultar', check: 'validar', generate: 'generar' }[operation] || 'completar';
+        if (error?.name === 'AbortError' || error?.stale) return null;
+        return error?.message || `No se pudo ${label} la programación. Revise la conexión e inténtelo nuevamente.`;
+    }
+
+    function showError(error, operation) {
+        const message = operationMessage(error, operation);
+        if (!message) return;
+        console.error('Error de programación masiva', {
+            operation,
+            status: error?.status ?? null,
+            contentType: error?.contentType ?? null,
+            message,
+        });
+        Swal.fire({ icon: 'error', title: `No se pudo ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'}`, text: message });
+    }
+
+    async function call(operation, payload, version = contextVersion) {
+        requests.get(operation)?.abort();
+        const controller = new AbortController();
+        requests.set(operation, controller);
+        const path = `/admin/programming/bulk/${operation}`;
+        try {
+            const response = await fetch(path, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    ...(csrf ? { 'X-CSRF-TOKEN': csrf } : {}),
+                },
+                body: JSON.stringify(payload),
+                signal: controller.signal,
+            });
+            const contentType = response.headers.get('content-type') || '';
+            const body = await response.text();
+            let data = null;
+            if (contentType.includes('application/json')) {
+                try { data = body ? JSON.parse(body) : {}; } catch { data = null; }
+            }
+            if (version !== contextVersion || controller.signal.aborted) return null;
+
+            if (!response.ok) {
+                const validationMessage = Object.values(data?.errors || {}).flat().find(Boolean);
+                let message = validationMessage || data?.message || null;
+                if (response.status === 401) message = 'La sesión terminó. Inicie sesión nuevamente.';
+                else if (response.status === 403) message = data?.message || 'No tiene permiso para realizar esta operación.';
+                else if (response.status === 419) message = 'La sesión del formulario venció. Recargue la página e inténtelo nuevamente.';
+                else if (!data && response.status >= 500) message = `El servidor encontró un error al ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'} (HTTP ${response.status}).`;
+                else if (!data && response.status >= 400) message = `La solicitud fue rechazada (HTTP ${response.status}) y el servidor no devolvió un mensaje legible.`;
+                const error = new Error(message || `Respuesta inesperada del servidor (HTTP ${response.status}).`);
+                error.status = response.status;
+                error.contentType = contentType;
+                throw error;
+            }
+            if (!data || typeof data !== 'object') {
+                const error = new Error(`El servidor respondió con un formato no JSON al ${operation === 'context' ? 'consultar' : operation === 'check' ? 'validar' : 'generar'}.`);
+                error.status = response.status;
+                error.contentType = contentType;
+                throw error;
+            }
+            return data;
+        } catch (error) {
+            if (error?.name === 'AbortError' || version !== contextVersion) return null;
+            if (error instanceof TypeError) {
+                error.message = 'No se pudo conectar con el servidor. Compruebe la conexión e inténtelo nuevamente.';
+            }
+            throw error;
+        } finally {
+            if (requests.get(operation) === controller) requests.delete(operation);
+        }
+    }
+
+    function validateContext(data) {
+        if (!data || !isArray(data.shifts) || !isArray(data.groups) || !isArray(data.people)
+            || !isArray(data.vehicles) || !isArray(data.holidays)) {
+            throw new Error('La respuesta del servidor está incompleta: faltan turnos, grupos, personal, vehículos o feriados.');
+        }
+        if (data.shifts.some((shift) => !isPositiveId(shift.id) || typeof shift.name !== 'string'
+            || typeof shift.start_time !== 'string' || typeof shift.end_time !== 'string'
+            || !(shift.state === null || shift.state === undefined || typeof shift.state === 'boolean'))) {
+            throw new Error('El servidor devolvió un turno sin identificador, nombre u horario válido.');
+        }
+        if (data.groups.some((group) => !isPositiveId(group.id) || !isArray(group.days)
+            || typeof group.name !== 'string' || !isArray(group.helpers) || !isArray(group.configuration_issues)
+            || !group.days.every((day) => Number.isInteger(Number(day)) && Number(day) >= 1 && Number(day) <= 7)
+            || !group.helpers.every((id) => isPositiveId(id))
+            || !group.configuration_issues.every((issue) => typeof issue === 'string')
+            || !isNullableText(group.zone) || !isNullableText(group.shift)
+            || !isNullableId(group.shift_id) || !isNullableId(group.vehicle_id) || !isNullableId(group.driver_id)
+            || !isNullableText(group.shift_start_time) || !isNullableText(group.shift_end_time)
+            || !(group.capacity === null || group.capacity === undefined
+                || (Number.isInteger(Number(group.capacity)) && Number(group.capacity) > 0)))) {
+            throw new Error('El servidor devolvió un grupo con datos incompletos. Consulte el grupo antes de continuar.');
+        }
+        if (data.people.some((person) => !isPositiveId(person.id) || typeof person.name !== 'string'
+            || typeof person.is_driver !== 'boolean')
+            || data.vehicles.some((vehicle) => !isPositiveId(vehicle.id)
+                || !Number.isInteger(Number(vehicle.occupats_capacity)) || Number(vehicle.occupats_capacity) < 1)
+            || data.holidays.some((holiday) => typeof holiday.date !== 'string' || typeof holiday.name !== 'string')) {
+            throw new Error('El servidor devolvió personal, vehículos o feriados con datos incompletos. Actualice la página e inténtelo nuevamente.');
+        }
+        return {
+            ...data,
+            shifts: data.shifts,
+            groups: data.groups.map((group) => ({ ...group, helpers: [...group.helpers] })),
+            people: data.people,
+            vehicles: data.vehicles,
+            holidays: data.holidays,
+            excluded: [],
+        };
+    }
+
+    function rebuildShiftFilters() {
+        if (!source) return;
+        if (!source.shifts.length) {
+            elements.filters.innerHTML = '<span class="small text-muted" role="status">No hay turnos disponibles para seleccionar.</span>';
+            selectedShiftIds = [];
+            return;
+        }
+        elements.filters.innerHTML = source.shifts.map((shift) => {
+            const id = `bulk-shift-${Number(shift.id)}`;
+            const status = shift.state === null ? '' : ` · ${shift.state ? 'Activo' : 'Inactivo'}`;
+            return `<div class="form-check">
+                <input class="form-check-input" type="checkbox" value="${Number(shift.id)}" id="${id}" checked>
+                <label class="form-check-label" for="${id}">${escapeHtml(shift.name)} · ${escapeHtml(shift.start_time.slice(0, 5))}–${escapeHtml(shift.end_time.slice(0, 5))}${status}</label>
+            </div>`;
+        }).join('');
+        selectedShiftIds = source.shifts.map((shift) => Number(shift.id));
+    }
+
+    function choices(rows, selected, type) {
+        if (!isArray(rows)) return '';
+        return rows.filter((item) => type === 'vehicle' || (type === 'driver' ? item.is_driver : !item.is_driver))
+            .map((item) => `<option value="${Number(item.id)}" ${Number(item.id) === Number(selected) ? 'selected' : ''}>${escapeHtml(type === 'vehicle'
+                ? `${item.code || ''} · ${item.name || ''} · ${item.plate || ''}`
+                : `${item.dni || ''} — ${item.name || ''}`)}</option>`).join('');
+    }
+
+    function stateFor(group) {
+        return reports.find((report) => Number(report.group_id) === Number(group.id)) || { errors: [], warnings: [] };
+    }
+
+    function pendingIssues(group) {
+        const issues = [...(group.configuration_issues || []).map((reason) => ({ reason, dates: [] }))];
+        if (!source || !isArray(source.people) || !isArray(source.vehicles)) {
+            return [...issues, { reason: 'No se cargó el contexto de personal y vehículos.', dates: [] }];
+        }
+        const vehicle = source.vehicles.find((item) => Number(item.id) === Number(group.vehicle_id));
+        if (!vehicle) issues.push({ reason: 'Falta asignar un vehículo válido.', dates: [] });
+        const capacity = Number(vehicle?.occupats_capacity ?? group.capacity);
+        if (!Number.isFinite(capacity) || capacity < 1) issues.push({ reason: 'El vehículo no tiene una capacidad válida.', dates: [] });
+        const driver = source.people.find((person) => Number(person.id) === Number(group.driver_id));
+        if (!driver || !driver.is_driver) issues.push({ reason: 'Falta asignar un conductor disponible con el cargo correspondiente.', dates: [] });
+        const helpers = (group.helpers || []).filter((id) => id !== null && id !== '').map(Number);
+        if (Number.isFinite(capacity) && helpers.length + 1 > capacity) {
+            issues.push({ reason: `El conductor y los ${helpers.length} ayudante(s) superan la capacidad máxima de ${capacity} ocupante(s).`, dates: [] });
+        }
+        helpers.forEach((id) => {
+            const person = source.people.find((item) => Number(item.id) === id);
+            if (!person || person.is_driver) issues.push({ reason: `El ayudante ${person?.name || id} no está disponible o no tiene el cargo correspondiente.`, dates: [] });
+        });
+        const peopleIds = [Number(group.driver_id), ...helpers];
+        const duplicate = peopleIds.find((id, index) => peopleIds.indexOf(id) !== index);
+        if (duplicate) {
+            issues.push({ reason: `La persona ${source.people.find((person) => Number(person.id) === duplicate)?.name || duplicate} está repetida dentro del grupo.`, dates: [] });
+        }
+        return issues;
+    }
+
+    function matches(group) {
+        return group.shift_id !== null && selectedShiftIds.includes(Number(group.shift_id));
+    }
+
+    function render() {
+        if (!source) return;
+        const visibleGroups = source.groups.filter((group) => matches(group)
+            || (group.configuration_issues || []).length > 0);
+        const errors = reports.reduce((total, report) => total + (report.errors || []).length, 0);
+        const warnings = reports.reduce((total, report) => total + (report.warnings || []).length, 0);
+        elements.hint.textContent = reports.length
+            ? `${errors} conflicto(s) bloqueante(s) y ${warnings} advertencia(s). Cada grupo afectado explica qué debe corregir.`
+            : `${source.groups.filter(matches).length} grupo(s) para los turnos seleccionados. Puede ajustar asignaciones antes de validar.`;
+
+        elements.holidays.innerHTML = source.holidays.length
+            ? source.holidays.map((holiday) => `<div class="form-check">
+                <input class="form-check-input bulk-holiday" type="checkbox" value="${escapeHtml(holiday.date)}" id="holiday-${escapeHtml(holiday.date)}" ${source.excluded.includes(holiday.date) ? 'checked' : ''}>
+                <label class="form-check-label" for="holiday-${escapeHtml(holiday.date)}">${escapeHtml(holiday.date)} · ${escapeHtml(holiday.name)} <small class="text-muted">(no programar)</small></label>
+            </div>`).join('')
+            : '<span class="text-muted small">No hay feriados registrados en este rango.</span>';
+
+        if (!selectedShiftIds.length) {
+            const incompleteGroups = source.groups.filter((group) => group.configuration_issues.length);
+            const details = incompleteGroups.map((group) => `<li><strong>${escapeHtml(group.name)}</strong>: ${escapeHtml(group.configuration_issues.join(' '))}</li>`).join('');
+            elements.groups.innerHTML = `<div class="col-12 text-muted small" role="status">${source.shifts.length ? 'Seleccione al menos un turno para ver sus grupos.' : 'No hay turnos disponibles para programar.'}${details ? `<ul class="mt-2">${details}</ul>` : ''}</div>`;
+            syncButtons();
+            return;
+        }
+
+        elements.groups.innerHTML = visibleGroups.map((group) => {
+            const serverReport = stateFor(group);
+            const currentIssues = pendingIssues(group);
+            const groupErrors = [...currentIssues, ...(serverReport.errors || [])];
+            const helperIds = (group.helpers || []).map((id) => id === null ? null : Number(id));
+            const maxHelperSlots = Math.max(0, Number(group.capacity || 0) - 1);
+            const slotCount = Math.max(maxHelperSlots, helperIds.length);
+            const selectedHelpers = helperIds.filter((id) => id !== null);
+            const routeInfo = (issue) => (issue.routes || []).map((route) => `<br><small><strong>Se cruza con:</strong> ${escapeHtml(route.group)} · ${escapeHtml(route.shift)}</small>`).join('');
+            const errorItems = groupErrors.map((issue) => `<li>${escapeHtml(issue.reason)}${issue.person ? ` — ${escapeHtml(issue.person)}` : ''}${issue.dates?.length ? `<br><small>Fechas: ${escapeHtml(issue.dates.join(', '))}</small>` : ''}${routeInfo(issue)}</li>`).join('');
+            const warningItems = (serverReport.warnings || []).map((issue) => `<li>${escapeHtml(issue.reason)}<br><small>Fechas: ${escapeHtml((issue.dates || []).join(', '))}</small></li>`).join('');
+            const helperOptions = (slot) => choices(source.people.filter((person) => !person.is_driver
+                && (!selectedHelpers.includes(Number(person.id)) || Number(person.id) === Number(helperIds[slot]))), helperIds[slot], 'helper');
+            const clearButton = (type, value, slot = null) => value
+                ? `<button type="button" class="btn btn-link btn-sm text-secondary px-2 bulk-clear" data-clear="${type}" ${slot !== null ? `data-slot="${slot}"` : ''} title="Quitar asignación" aria-label="Quitar asignación"><i class="bi bi-x-lg"></i></button>`
+                : '';
+            const cardClass = groupErrors.length ? 'is-invalid' : reports.length ? 'is-ready' : 'is-pending';
+
+            return `<div class="col-lg-4 col-md-6"><article class="bulk-group-card ${cardClass}" data-group="${Number(group.id)}">
+                <div class="bulk-group-head"><strong class="small">${escapeHtml(group.name)}</strong><span class="badge ${groupErrors.length ? 'text-bg-danger' : reports.length ? 'text-bg-success' : 'text-bg-primary'}">${groupErrors.length ? 'Requiere corrección' : reports.length ? 'Disponible' : 'Pendiente de validar'} · ${escapeHtml(group.shift || 'Turno sin asignar')}</span></div>
+                <div class="bulk-group-body"><div class="bulk-meta"><div><strong>Zona:</strong> ${escapeHtml(group.zone || 'Sin zona')}</div><div><strong>Días:</strong> ${escapeHtml((group.days || []).join(', ') || 'Sin días')}</div></div>
+                ${errorItems ? `<div class="bulk-error mt-2"><strong><i class="bi bi-exclamation-triangle me-1"></i>Corrija esto:</strong><ul class="mb-0 ps-3">${errorItems}</ul></div>` : ''}
+                ${warningItems ? `<div class="bulk-warning mt-2"><strong>Revisar:</strong><ul class="mb-0 ps-3">${warningItems}</ul></div>` : ''}
+                <label class="form-label mt-2">Vehículo</label><div class="input-group input-group-sm"><select class="form-select bulk-vehicle"><option value="">Sin asignar</option>${choices(source.vehicles, group.vehicle_id, 'vehicle')}</select>${clearButton('vehicle', group.vehicle_id)}</div>
+                <label class="form-label mt-2">Conductor</label><div class="input-group input-group-sm"><select class="form-select bulk-driver"><option value="">Sin asignar</option>${choices(source.people, group.driver_id, 'driver')}</select>${clearButton('driver', group.driver_id)}</div>
+                <label class="form-label mt-2">Ayudantes (opcionales; máximo ${Math.max(0, maxHelperSlots)})</label>
+                ${Array.from({ length: slotCount }, (_, slot) => `<div class="input-group input-group-sm mb-1"><select class="form-select bulk-helper" data-slot="${slot}"><option value="">Sin asignar</option>${helperOptions(slot)}</select>${clearButton('helper', helperIds[slot], slot)}</div>`).join('')}
+                </div></article></div>`;
+        }).join('') || '<div class="col-12 text-muted small" role="status">No hay grupos para los turnos seleccionados.</div>';
+        syncButtons();
+    }
+
+    function buildData() {
+        if (!source) throw new Error('Consulte los grupos antes de continuar.');
+        if (!selectedShiftIds.length) throw new Error('Seleccione al menos un turno para programar.');
+        const selectedGroups = source.groups.filter(matches);
+        if (!selectedGroups.length) throw new Error('No hay grupos para los turnos seleccionados.');
+
+        for (const group of selectedGroups) {
+            if (!Number.isInteger(Number(group.shift_id)) || !selectedShiftIds.includes(Number(group.shift_id))) {
+                throw new Error(`Grupo “${group.name}”: su turno no pertenece a los turnos seleccionados. Vuelva a consultar los grupos.`);
+            }
+            const issues = pendingIssues(group);
+            if (issues.length) throw new Error(`Grupo “${group.name}”: ${issues[0].reason}`);
+        }
+
+        return {
+            start_date: elements.start.value,
+            end_date: elements.end.value,
+            selected_shift_ids: [...selectedShiftIds].sort((a, b) => a - b),
+            excluded_holidays: source.excluded,
+            groups: selectedGroups.map((group) => ({
+                staff_group_id: Number(group.id),
+                vehicle_id: Number(group.vehicle_id),
+                driver_id: Number(group.driver_id),
+                helpers: (group.helpers || []).filter((id) => id !== null && id !== '').map(Number),
+            })),
+        };
+    }
+
+    function renderResult() {
+        if (!source || !isArray(reports)) return;
+        elements.report.classList.remove('d-none');
+        elements.reportItems.innerHTML = reports.map((report) => {
+            const group = source.groups.find((item) => Number(item.id) === Number(report.group_id));
+            const renderList = (items, kind, title) => items?.length
+                ? `<div class="${kind} mb-2"><strong>${title}</strong><ul class="mb-0 ps-3">${items.map((issue) => `<li>${escapeHtml(issue.reason)}${issue.person ? ` — ${escapeHtml(issue.person)}` : ''}: ${escapeHtml((issue.dates || []).join(', '))}${(issue.routes || []).map((route) => `<br><small>Se cruza con: ${escapeHtml(route.group)} · ${escapeHtml(route.shift)}</small>`).join('')}</li>`).join('')}</ul></div>`
+                : '';
+            return `<div class="bulk-report-card"><div class="bulk-report-head"><strong>${escapeHtml(group?.name || 'Grupo')}</strong> · ${escapeHtml(group?.zone || '')} · ${escapeHtml(group?.shift || '')}</div><div class="bulk-report-body">${renderList(report.errors, 'bulk-error', 'Corregir antes de generar')}${renderList(report.warnings, 'bulk-warning', 'Advertencias')}${!report.errors?.length ? '<div class="bulk-success">No se encontraron conflictos bloqueantes.</div>' : ''}</div></div>`;
+        }).join('');
+    }
+
+    async function loadContext() {
+        if (busy) return;
+        if (!elements.start.value || !elements.end.value) {
+            showError(new Error('Seleccione la fecha de inicio y la fecha de fin.'), 'context');
+            return;
+        }
+        abortRequests();
+        contextVersion += 1;
+        const version = contextVersion;
+        source = null;
+        selectedShiftIds = [];
+        invalidateValidation();
+        setBusy(true);
+        elements.groups.replaceChildren();
+        elements.filters.innerHTML = '';
+        elements.holidays.textContent = 'Consultando datos…';
+        try {
+            const response = await call('context', { start_date: elements.start.value, end_date: elements.end.value }, version);
+            if (!response || version !== contextVersion) return;
+            source = validateContext(response);
+            rebuildShiftFilters();
+            elements.validate.disabled = !source.shifts.length;
+            render();
+            if (!source.shifts.length) elements.hint.textContent = 'No hay turnos disponibles. No se puede validar ni generar la programación.';
+        } catch (error) {
+            showError(error, 'context');
+        } finally {
+            if (version === contextVersion) setBusy(false);
+        }
+    }
+
+    openButton.addEventListener('click', () => modal.show());
+    elements.load.addEventListener('click', loadContext);
+
+    elements.filters.addEventListener('change', () => {
+        if (!source || busy) return;
+        selectedShiftIds = [...elements.filters.querySelectorAll('input:checked')].map((input) => Number(input.value));
+        invalidateValidation();
+        render();
+    });
+
+    elements.groups.addEventListener('change', (event) => {
+        if (!source || busy) return;
+        const card = event.target.closest('[data-group]');
+        if (!card) return;
+        const group = source.groups.find((item) => Number(item.id) === Number(card.dataset.group));
+        if (!group) return;
+        if (event.target.classList.contains('bulk-vehicle')) {
+            group.vehicle_id = Number(event.target.value) || null;
+            const vehicle = source.vehicles.find((item) => Number(item.id) === Number(group.vehicle_id));
+            group.capacity = vehicle ? Number(vehicle.occupats_capacity) : null;
+        } else if (event.target.classList.contains('bulk-driver')) {
+            group.driver_id = Number(event.target.value) || null;
+        } else if (event.target.classList.contains('bulk-helper')) {
+            group.helpers[Number(event.target.dataset.slot)] = Number(event.target.value) || null;
+        } else {
+            return;
+        }
+        invalidateValidation();
+        render();
+    });
+
+    elements.groups.addEventListener('click', (event) => {
+        if (!source || busy) return;
+        const button = event.target.closest('.bulk-clear');
+        if (!button) return;
+        const card = button.closest('[data-group]');
+        const group = source.groups.find((item) => Number(item.id) === Number(card?.dataset.group));
+        if (!group) return;
+        if (button.dataset.clear === 'vehicle') group.vehicle_id = null;
+        if (button.dataset.clear === 'driver') group.driver_id = null;
+        if (button.dataset.clear === 'helper') group.helpers[Number(button.dataset.slot)] = null;
+        invalidateValidation();
+        render();
+    });
+
+    elements.holidays.addEventListener('change', (event) => {
+        if (!source || busy || !event.target.classList.contains('bulk-holiday')) return;
+        source.excluded = [...elements.holidays.querySelectorAll('.bulk-holiday:checked')].map((input) => input.value);
+        invalidateValidation();
+    });
+
+    elements.validate.addEventListener('click', async () => {
+        if (busy) return;
+        let payload;
+        try { payload = buildData(); } catch (error) { showError(error, 'check'); return; }
+        const version = contextVersion;
+        setBusy(true);
+        invalidateValidation();
+        try {
+            const response = await call('check', payload, version);
+            if (!response || version !== contextVersion) return;
+            if (!isArray(response.reports)) throw new Error('El servidor devolvió un resultado de validación incompleto.');
+            reports = response.reports;
+            validationToken = response.valid && response.validation_token ? response.validation_token : null;
+            render();
+            renderResult();
+            syncButtons();
+            Swal.fire({
+                icon: response.valid ? 'success' : 'warning',
+                title: response.valid ? 'Disponibilidad validada' : response.message ? 'No hay fechas para generar' : 'Hay conflictos por corregir',
+                text: response.valid ? 'Ya puede generar la programación.' : response.message || 'Corrija los mensajes dentro de las tarjetas y vuelva a validar.',
+            });
+        } catch (error) {
+            showError(error, 'check');
+        } finally {
+            if (version === contextVersion) setBusy(false);
+        }
+    });
+
+    elements.generate.addEventListener('click', async () => {
+        if (busy || !validationToken) return;
+        let payload;
+        try { payload = buildData(); } catch (error) { showError(error, 'generate'); return; }
+        const version = contextVersion;
+        setBusy(true);
+        try {
+            const response = await call('generate', { ...payload, validation_token: validationToken }, version);
+            if (!response || version !== contextVersion) return;
+            if (!isArray(response.ids) || response.ids.length === 0 || Number(response.created_count) === 0) {
+                throw new Error('El servidor no creó programaciones. No se puede confirmar un resultado vacío. Vuelva a validar.');
+            }
+            validationToken = null;
+            query('#filterStart').value = payload.start_date;
+            query('#filterEnd').value = payload.end_date;
+            query('#filterZone').value = '';
+            query('#filterShift').value = '';
+            const table = window.jQuery?.('#programmingTable')?.DataTable?.();
+            table?.search('');
+            table?.ajax?.reload(null, false);
+            Swal.fire({
+                icon: 'success',
+                title: 'Programación masiva creada correctamente',
+                text: `Se crearon ${response.created_count} programación(es) para el rango seleccionado.`,
+            });
+            modal.hide();
+        } catch (error) {
+            showError(error, 'generate');
+        } finally {
+            if (version === contextVersion) setBusy(false);
+        }
+    });
+
+    modalElement.addEventListener('hidden.bs.modal', () => {
+        abortRequests();
+        contextVersion += 1;
+        source = null;
+        selectedShiftIds = [];
+        invalidateValidation();
+        busy = false;
+        elements.start.value = '';
+        elements.end.value = '';
+        elements.holidays.textContent = 'Seleccione un rango de fechas.';
+        elements.groups.replaceChildren();
+        elements.filters.innerHTML = '';
+        elements.report.classList.add('d-none');
+        elements.reportItems.replaceChildren();
+        elements.validate.disabled = true;
+        elements.generate.disabled = true;
+        elements.load.disabled = false;
+        elements.start.disabled = false;
+        elements.end.disabled = false;
+        elements.hint.textContent = 'Cada tarjeta indicará directamente los conflictos que debe corregir.';
+    });
 });
