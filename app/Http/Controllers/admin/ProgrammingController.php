@@ -217,8 +217,7 @@ class ProgrammingController extends Controller
     {
         $data = $request->validate([
             'start_date' => ['required', 'date_format:Y-m-d'],
-            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
-            'zone_id' => ['required', 'integer', 'exists:zones,id'],
+            'end_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:start_date'],            'zone_id' => ['required', 'integer', 'exists:zones,id'],
             'type' => ['required', 'in:shift,driver,helper,vehicle'],
         ], ['end_date.after_or_equal' => 'La fecha final no puede ser anterior a la fecha inicial.']);
         $rows = Programming::with('employees')->whereIn('status', [Programming::STATUS_PROGRAMMED, Programming::STATUS_RESCHEDULED])->whereNull('started_at')->where('zone_id', $data['zone_id'])
@@ -419,6 +418,8 @@ class ProgrammingController extends Controller
             'present' => in_array((int) $employee->id, $presentIds, true),
         ])->values();
         $driver = $programming->employees->firstWhere('id', $programming->driver_id);
+        $canModify = $programming->started_at === null
+            && in_array($programming->status, [Programming::STATUS_PROGRAMMED, Programming::STATUS_RESCHEDULED], true);
 
         return response()->json([
             'current' => [...$this->row($programming),
@@ -437,7 +438,11 @@ class ProgrammingController extends Controller
                 'present_count' => $people->where('present', true)->count(),
                 'missing_count' => $people->where('present', false)->count(),
             ],
-            'options' => $this->modificationService->options($programming, (int) request('shift_id', $programming->shift_id)),
+            // El detalle y el historial también deben estar disponibles para recorridos iniciados o finalizados.
+            // Las opciones de edición solo se consultan cuando la programación sigue pendiente.
+            'options' => $canModify
+                ? $this->modificationService->options($programming, (int) request('shift_id', $programming->shift_id))
+                : null,
             'history' => $programming->changes()->with('user:id,name')->orderByDesc('id')->get()
                 ->filter(fn ($change) => str_starts_with($change->action, 'Cambio de ') || $change->action === 'Retiro de ayudante')
                 ->map(fn ($change) => [
@@ -658,7 +663,6 @@ class ProgrammingController extends Controller
         unset($group); sort($data['excluded_holidays']);
         return $data;
     }
-
     private function bulkItem(array $bulk, array $item): array
     {
         $group = StaffGroup::with('days')->findOrFail($item['staff_group_id']);
