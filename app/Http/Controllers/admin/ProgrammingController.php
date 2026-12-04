@@ -150,7 +150,7 @@ class ProgrammingController extends Controller
             $totalDates += count($result['dates']);
             $reports[] = ['group_id'=>$item['staff_group_id'], 'errors'=>$issues, 'warnings'=>$warnings, 'dates'=>$result['dates']];
             foreach ($result['dates'] as $date) foreach (array_merge(['v:'.$item['vehicle_id']], array_map(fn ($id) => 'p:'.$id, array_merge([$item['driver_id']], $item['helpers']))) as $resource) {
-                $key = $date.':'.$result['group']->shift_id.':'.$resource;
+                $key = $date.':'.(int) ($item['shift_id'] ?? $result['group']->shift_id).':'.$resource;
                 $resourceName = str_starts_with($resource, 'v:')
                     ? ($result['vehicle']->name.' · '.$result['vehicle']->plate)
                     : $this->service->name($result['people'][(int) substr($resource, 2)]);
@@ -536,7 +536,7 @@ class ProgrammingController extends Controller
             'status' => $row->started_at !== null && $row->finished_at === null
                 && in_array($row->status, [Programming::STATUS_PROGRAMMED, Programming::STATUS_RESCHEDULED], true)
                 ? Programming::STATUS_STARTED : $row->status,
-            'group_id' => $row->staff_group_id, 'parent_programming_id' => $row->parent_programming_id,
+            'group_id' => $row->staff_group_id, 'shift_id' => $row->shift_id, 'parent_programming_id' => $row->parent_programming_id,
             'child_programming_id' => $row->childProgrammings()->value('id'), ...$row->snapshot, 'notes' => $row->notes,
             'started_at' => $row->started_at?->timezone('America/Lima')->format('d/m/Y H:i'),
             'finished_at' => $row->finished_at?->timezone('America/Lima')->format('d/m/Y H:i'),
