@@ -21,18 +21,24 @@ class HolidaysController extends Controller
 
         if ($request->ajax()) {
 
+            $filters = $request->validate([
+                'fechaInicio' => ['nullable', 'date_format:Y-m-d'],
+                'fechaFin' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:fechaInicio'],
+                'estado' => ['nullable', Rule::in(['0', '1', '2'])],
+            ]);
             $holidays = Holiday::query();
 
-            if ($request->filled('fechaInicio')) {
-                $holidays->whereDate('date', '>=', $request->fechaInicio);
+            // 'date' is a DATE column. Range predicates let MySQL use its date index.
+            if (! empty($filters['fechaInicio'])) {
+                $holidays->where('date', '>=', $filters['fechaInicio']);
             }
 
-            if ($request->filled('fechaFin')) {
-                $holidays->whereDate('date', '<=', $request->fechaFin);
+            if (! empty($filters['fechaFin'])) {
+                $holidays->where('date', '<=', $filters['fechaFin']);
             }
 
-            if ($request->estado !== null && $request->estado !== '2') {
-                $holidays->where('state', $request->estado);
+            if (isset($filters['estado']) && $filters['estado'] !== '2') {
+                $holidays->where('state', $filters['estado'] === '1');
             }
 
             $holidays->orderBy('date');
@@ -197,20 +203,26 @@ class HolidaysController extends Controller
 
     public function obtenerResumenFeriados(): array
     {
-        $anioActual = now()->year;
+        $yearStart = now()->startOfYear()->toDateString();
+        $nextYearStart = now()->addYear()->startOfYear()->toDateString();
+        $today = today()->toDateString();
+
+        // One indexed range scan replaces three independent COUNT queries.
+        $summary = Holiday::query()
+            ->where('date', '>=', $yearStart)
+            ->where('date', '<', $nextYearStart)
+            ->selectRaw('COUNT(*) AS total_feriados')
+            ->selectRaw('COALESCE(SUM(CASE WHEN state = 1 THEN 1 ELSE 0 END), 0) AS feriados_activos')
+            ->selectRaw(
+                'COALESCE(SUM(CASE WHEN state = 1 AND date >= ? THEN 1 ELSE 0 END), 0) AS proximos_feriados',
+                [$today]
+            )
+            ->first();
 
         return [
-            'totalFeriados' => Holiday::whereYear('date', $anioActual)
-                ->count(),
-
-            'feriadosActivos' => Holiday::whereYear('date', $anioActual)
-                ->where('state', true)
-                ->count(),
-
-            'proximosFeriados' => Holiday::whereYear('date', $anioActual)
-                ->where('state', true)
-                ->whereDate('date', '>=', today())
-                ->count(),
+            'totalFeriados' => (int) $summary->total_feriados,
+            'feriadosActivos' => (int) $summary->feriados_activos,
+            'proximosFeriados' => (int) $summary->proximos_feriados,
         ];
     }
 

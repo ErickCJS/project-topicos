@@ -20,13 +20,28 @@ class ZoneController extends Controller
     public function index(Request $request)
     {
         if ($request->ajax() || $request->wantsJson()) {
-            $query = Zone::query()->with('district.province.department');
+            $query = Zone::query()
+                ->select([
+                    'zones.id',
+                    'zones.name',
+                    'zones.district_id',
+                    'zones.created_at',
+                    'zones.updated_at',
+                    DB::raw('CASE WHEN zones.perimeter IS NULL THEN 0 ELSE 1 END AS has_perimeter'),
+                ])
+                ->with([
+                    'district:id,province_id,name',
+                    'district.province:id,department_id,name',
+                    'district.province.department:id,name',
+                ]);
 
             return DataTables::eloquent($query)
                 ->addColumn('department', fn (Zone $zone) => $zone->district?->province?->department?->name ?? 'Sin departamento')
                 ->addColumn('province', fn (Zone $zone) => $zone->district?->province?->name ?? 'Sin provincia')
                 ->addColumn('district', fn (Zone $zone) => $zone->district?->name ?? 'Sin distrito')
-                ->addColumn('perimeter_status', fn (Zone $zone) => $zone->perimeter ? 'Definido' : 'Sin perímetro')
+                // Return only a boolean-derived label; the polygon itself stays in the DB.
+                ->addColumn('perimeter_status', fn (Zone $zone) => $zone->has_perimeter ? 'Definido' : 'Sin perímetro')
+                ->removeColumn('has_perimeter')
                 ->editColumn('created_at', fn (Zone $zone) => $zone->created_at?->format('d/m/Y H:i:s'))
                 ->editColumn('updated_at', fn (Zone $zone) => $zone->updated_at?->format('d/m/Y H:i:s'))
                 ->addColumn('actions', function (Zone $zone) {

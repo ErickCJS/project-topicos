@@ -362,6 +362,75 @@ class ProgrammingBackendTest extends TestCase
         return $this->postJson(route('programming.store'), $this->checked($this->data($changes)))->assertCreated();
     }
 
+    public function test_programming_index_loads_child_programming_ids_without_n_plus_one_queries(): void
+    {
+        $this->generate([
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-08',
+            'days' => [1, 3, 5, 7],
+        ]);
+
+        $origin = Programming::orderBy('date')->firstOrFail();
+        $child = $origin->replicate();
+        $child->parent_programming_id = $origin->id;
+        $child->date = '2026-11-09';
+        $child->group_date_key = null;
+        $child->vehicle_date_key = null;
+        $child->save();
+
+        $programmingSelects = 0;
+        DB::listen(function ($query) use (&$programmingSelects): void {
+            if (preg_match('/from\s+"?programmings"?/i', $query->sql) === 1) {
+                $programmingSelects++;
+            }
+        });
+
+        $response = $this->getJson(route('programming.index', [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-09',
+        ]))->assertOk();
+
+        $response->assertJsonPath('data.0.child_programming_id', $child->id);
+        $this->assertSame(2, $programmingSelects, 'One query loads the filtered rows and one eager-load query loads all child IDs.');
+    }
+
+    public function test_holiday_dashboard_summary_uses_one_aggregate_query(): void
+    {
+        Holiday::create(['name' => 'Año nuevo', 'date' => '2026-01-01', 'state' => true]);
+        Holiday::create(['name' => 'Feriado de hoy', 'date' => '2026-10-30', 'state' => true]);
+        Holiday::create(['name' => 'Navidad inactiva', 'date' => '2026-12-25', 'state' => false]);
+        Holiday::create(['name' => 'Año anterior', 'date' => '2025-12-31', 'state' => true]);
+
+        $holidaySelects = 0;
+        DB::listen(function ($query) use (&$holidaySelects): void {
+            if (preg_match('/from\s+"?holidays"?/i', $query->sql) === 1) {
+                $holidaySelects++;
+            }
+        });
+
+        $this->getJson(route('holidays.resumen'))
+            ->assertOk()
+            ->assertJsonPath('totalFeriados', 3)
+            ->assertJsonPath('feriadosActivos', 2)
+            ->assertJsonPath('proximosFeriados', 1);
+
+        $this->assertSame(1, $holidaySelects, 'All three dashboard counters must be returned by one aggregate query.');
+    }
+
+    public function test_staff_group_listing_keeps_related_data_after_selective_eager_loading(): void
+    {
+        $response = $this->withHeaders(['X-Requested-With' => 'XMLHttpRequest'])
+            ->getJson(route('staffgroups.index'))
+            ->assertOk()
+            ->assertJsonPath('data.0.name', $this->group->name)
+            ->assertJsonPath('data.0.shift_name', $this->group->shift->name)
+            ->assertJsonPath('data.0.zone_name', $this->group->zone->name)
+            ->assertJsonPath('data.0.vehicle_name', $this->group->vehicle->name);
+
+        $this->assertStringContainsString('Persona', (string) $response->json('data.0.driver'));
+        $this->assertNotEmpty($response->json('data.0.days'));
+    }
+
     public function test_real_catalogs_and_daily_default_are_served(): void
     {
         $this->get(route('programming.index'))->assertOk()->assertSee('Equipo registrado')->assertSee('Zona registrada')->assertDontSee('Vista de demostración');

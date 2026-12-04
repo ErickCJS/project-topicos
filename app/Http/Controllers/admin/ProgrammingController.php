@@ -47,18 +47,49 @@ class ProgrammingController extends Controller
             if ($start && $end && $start > $end) {
                 $this->reject('La fecha final no puede ser anterior a la inicial.');
             }
-            $query = Programming::query()->orderBy('date')->orderBy('id')
-                ->when($start, fn ($q) => $q->whereDate('date', '>=', $start))
-                ->when($end, fn ($q) => $q->whereDate('date', '<=', $end))
+            $query = Programming::query()
+                ->select([
+                    'programmings.id',
+                    'programmings.staff_group_id',
+                    'programmings.zone_id',
+                    'programmings.shift_id',
+                    'programmings.vehicle_id',
+                    'programmings.driver_id',
+                    'programmings.date',
+                    'programmings.status',
+                    'programmings.snapshot',
+                    'programmings.notes',
+                    'programmings.started_at',
+                    'programmings.finished_at',
+                    'programmings.parent_programming_id',
+                ])
+                // Load child IDs in one eager-load query instead of issuing one
+                // SELECT for every row while building the DataTables payload.
+                ->with('childProgrammings:id,parent_programming_id')
+                ->orderBy('date')
+                ->orderBy('id')
+                // 'date' is a DATE column; direct comparisons preserve the date index.
+                ->when($start, fn ($q) => $q->where('date', '>=', $start))
+                ->when($end, fn ($q) => $q->where('date', '<=', $end))
                 ->when($filters['zone_id'] ?? null, fn ($q, $id) => $q->where('zone_id', $id))
                 ->when($filters['shift_id'] ?? null, fn ($q, $id) => $q->where('shift_id', $id));
 
-            // Client pagination keeps exports consistent with every filtered row.
-            return DataTables::collection($query->get()->map(fn ($row) => $this->row($row)))->skipPaging()->escapeColumns([])->toJson();
+            // Keep all filtered rows in the response because the existing report
+            // buttons export the complete filtered result, not only the visible page.
+            return DataTables::collection($query->get()->map(fn ($row) => $this->row($row)))
+                ->skipPaging()
+                ->escapeColumns([])
+                ->toJson();
         }
-        $groups = StaffGroup::with(['zone', 'shift'])->where('state', true)->orderBy('name')->get();
-        $zones = Zone::orderBy('name')->get();
-        $shifts = Shift::orderBy('name')->get();
+        $groups = StaffGroup::query()
+            ->select(['id', 'name', 'zone_id', 'shift_id'])
+            ->with(['zone:id,name', 'shift:id,name,start_time,end_time'])
+            ->where('state', true)
+            ->orderBy('name')
+            ->get();
+        // The filters display only names; never hydrate every zone's GeoJSON perimeter.
+        $zones = Zone::query()->orderBy('name')->get(['id', 'name']);
+        $shifts = Shift::query()->orderBy('name')->get(['id', 'name']);
 
         $reasons = Reason::query()->orderBy('name')->get(['id', 'name']);
         return view('admin.programming.index', compact('groups', 'zones', 'shifts', 'reasons'));
@@ -817,7 +848,7 @@ class ProgrammingController extends Controller
                 && in_array($row->status, [Programming::STATUS_PROGRAMMED, Programming::STATUS_RESCHEDULED], true)
                 ? Programming::STATUS_STARTED : $row->status,
             'group_id' => $row->staff_group_id, 'shift_id' => $row->shift_id, 'parent_programming_id' => $row->parent_programming_id,
-            'child_programming_id' => $row->childProgrammings()->value('id'), ...$row->snapshot, 'notes' => $row->notes,
+            'child_programming_id' => $row->childProgrammings->first()?->id, ...$row->snapshot, 'notes' => $row->notes,
             'started_at' => $row->started_at?->timezone('America/Lima')->format('d/m/Y H:i'),
             'finished_at' => $row->finished_at?->timezone('America/Lima')->format('d/m/Y H:i'),
             'route_started' => $row->started_at !== null,
