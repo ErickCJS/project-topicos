@@ -203,7 +203,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const contentType = response.headers.get('content-type') || '';
             const body = await response.text();
-            const isJson = /(?:application\\/json|\\+json)(?:\\s*;|$)/i.test(contentType);
+            const isJson = /(?:application\/json|\+json)(?:\s*;|$)/i.test(contentType);
             let data = null;
             if (isJson) {
                 try { data = body ? JSON.parse(body) : {}; } catch { data = null; }
