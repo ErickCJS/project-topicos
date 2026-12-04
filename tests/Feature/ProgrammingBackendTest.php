@@ -1102,6 +1102,31 @@ class ProgrammingBackendTest extends TestCase
         $this->assertSame(0, Programming::count(), 'La consulta de disponibilidad no debe registrar programaciones.');
     }
 
+    public function test_bulk_check_validates_all_selected_references_with_batched_lookups(): void
+    {
+        $response = $this->postJson(route('programming.bulk.check'), [
+            'start_date' => '2026-11-02',
+            'end_date' => '2026-11-02',
+            'selected_shift_ids' => [$this->group->shift_id],
+            'excluded_holidays' => [],
+            'groups' => [[
+                'staff_group_id' => 999999,
+                'vehicle_id' => 999998,
+                'driver_id' => 999997,
+                'helpers' => [999996],
+            ]],
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'groups.0.staff_group_id',
+                'groups.0.vehicle_id',
+                'groups.0.driver_id',
+                'groups.0.helpers.0',
+            ]);
+
+        $this->assertSame(0, Programming::count(), 'La validación de referencias no debe registrar programaciones.');
+        $this->assertNull($response->json('validation_token'));
+    }
+
     public function test_bulk_check_rejects_repeated_people_and_vehicle_capacity_overflow(): void
     {
         $repeatedHelperPayload = [
