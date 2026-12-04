@@ -1,309 +1,302 @@
-# Guía de despliegue — Aplicación web SGRS JLO
+# Instalación y despliegue de SGRS JLO en Render
 
-> Estado: documentación de la aplicación web. La guía de despliegue móvil se agregará en una actualización posterior.
+Esta guía explica cómo publicar la aplicación web SGRS JLO en Render usando el Dockerfile que se encuentra en la raíz del repositorio y una base de datos MySQL externa.
 
-Esta guía no es una guía para ejecutar Laravel en localhost. Describe cómo publicar la aplicación web de SGRS JLO en internet, utilizando Render como alojamiento, Docker para construir la imagen, una base de datos MySQL externa y una URL HTTPS pública.
+El resultado será una aplicación web accesible mediante una URL HTTPS de Render. No es necesario instalar PHP, Composer, Node.js ni Apache directamente en Render: Docker prepara el entorno durante la construcción de la imagen.
 
-Al finalizar, la aplicación debe quedar accesible desde una dirección pública de Render (o un dominio propio), sin depender de que el desarrollador mantenga abierto su equipo.
+Repositorio: [ErickCJS/project-topicos](https://github.com/ErickCJS/project-topicos)
 
-## 1. Arquitectura y configuración del proyecto
+## 1. Cómo se despliega este proyecto
 
-La aplicación web utiliza:
+El despliegue está preparado con estos componentes:
 
-| Componente | Configuración del repositorio |
+| Componente | Uso en el proyecto |
 |---|---|
-| Framework | Laravel 12 |
-| PHP | PHP 8.3 en la imagen Docker |
-| Contenedor | Imagen php:8.3-apache |
-| Base de datos | MySQL o MariaDB compatible |
-| Frontend | Blade, JavaScript y estilos compilados con Tailwind CSS |
-| Node.js para compilar | Node.js 22 durante la construcción Docker |
-| Plataforma documentada | Render Web Service |
-| Puerto | PORT de Render; 10000 como valor predeterminado |
+| Laravel 12 | Aplicación web y API |
+| PHP 8.3 | Entorno de ejecución |
+| MySQL | Base de datos externa |
+| Docker | Construcción y ejecución del contenedor |
+| Apache | Servidor web dentro del contenedor |
+| Composer | Instalación de dependencias PHP |
+| Node.js 22 y npm | Compilación de los estilos Tailwind CSS |
+| Render Web Service | Alojamiento de la aplicación |
 
-Archivos que intervienen en el despliegue:
+Archivos importantes:
 
-- Dockerfile: instala extensiones PHP, instala dependencias de Composer, compila los estilos y prepara la imagen.
-- docker/entrypoint.sh: prepara los directorios, crea el enlace de almacenamiento, genera la caché de configuración, ejecuta migraciones cuando se habilitan y levanta Laravel.
-- composer.json y composer.lock: dependencias PHP.
-- package.json y package-lock.json: dependencias y compilación de estilos.
-- bootstrap/app.php: registra la ruta de comprobación de salud /up.
+- `Dockerfile`: construye la imagen en varias etapas, instala las dependencias PHP, compila los estilos y prepara Apache.
+- `docker/entrypoint.sh`: configura el puerto asignado por Render, prepara los permisos y el almacenamiento, genera la caché de configuración, ejecuta migraciones cuando están habilitadas e inicia Apache.
+- `.dockerignore`: evita copiar archivos innecesarios o sensibles, como `.env`, `vendor` y `node_modules`.
+- `.env.example`: muestra las variables de entorno de referencia. No contiene las credenciales de producción.
+- `bootstrap/app.php`: registra la ruta de comprobación de salud `/up`.
 
-El repositorio no contiene actualmente un archivo render.yaml. Por eso, la primera configuración del servicio se realiza desde el panel de Render.
-
-**Importante:** ejecutar php artisan serve en una terminal local solo levanta un servidor de desarrollo en el equipo del desarrollador. Eso no publica la aplicación en internet ni sustituye los pasos de esta guía.
+El repositorio no incluye un archivo `render.yaml`. Por eso, la creación inicial del servicio se realiza desde el panel de Render.
 
 ## 2. Requisitos previos
 
-Antes de desplegar, se necesita:
+Antes de crear el servicio, se necesita:
 
-1. Acceso al repositorio GitHub: [ErickCJS/project-topicos](https://github.com/ErickCJS/project-topicos).
+1. Acceso al repositorio de GitHub.
 2. Una cuenta en [Render](https://render.com/).
-3. Una base de datos MySQL 8 o compatible, creada previamente en un proveedor externo y accesible desde Render.
-4. Las credenciales de conexión a la base de datos.
-5. Una clave APP_KEY segura para el entorno de producción.
+3. Una base de datos MySQL externa, creada y accesible desde Render.
+4. Las credenciales de conexión a esa base de datos.
+5. Una clave `APP_KEY` para Laravel.
 
 ### Preparar la base de datos
 
-Crear una base de datos vacía para producción y conservar estos datos de conexión:
+Crear una base de datos vacía en el proveedor MySQL elegido y guardar los siguientes datos:
 
-- Host del servidor MySQL.
-- Puerto de conexión, normalmente 3306.
+- Host del servidor.
+- Puerto de conexión, normalmente `3306`.
 - Nombre de la base de datos.
 - Usuario.
 - Contraseña.
-- Requisitos TLS/SSL indicados por el proveedor.
+- Certificado CA, únicamente si el proveedor exige una conexión TLS/SSL.
 
-No utilizar localhost como host si la base de datos está alojada fuera del contenedor de Render. Se debe usar el host de conexión proporcionado por el proveedor.
+No utilizar `localhost` como host de la base de datos: en Render, la aplicación se ejecuta dentro de un contenedor separado. Se debe introducir el host remoto entregado por el proveedor.
 
-Realizar un respaldo de la base de datos antes de aplicar migraciones sobre una instalación que ya tenga información.
+Si la base de datos ya contiene información, realizar un respaldo antes de desplegar o aplicar nuevas migraciones.
 
-## 3. Generar la clave de la aplicación
+### Generar la clave de Laravel
 
-En una copia local del proyecto, ejecutar:
+En una copia local del proyecto, con las dependencias de Composer instaladas, ejecutar:
 
-~~~bash
+```bash
 php artisan key:generate --show
-~~~
+```
 
-Copiar el valor completo que devuelve el comando, incluido el prefijo base64:, y guardarlo como variable APP_KEY en Render.
+Copiar el valor completo que muestra el comando, incluido el prefijo `base64:`. Se utilizará como valor de `APP_KEY` en Render.
 
-La clave debe mantenerse estable entre despliegues. No generar una clave nueva cada vez que se publique una actualización.
+La clave debe mantenerse igual entre despliegues. No generar una clave nueva al actualizar la aplicación, porque Laravel la utiliza para cifrar datos y cookies.
 
-No subir el archivo .env ni credenciales al repositorio. El archivo está excluido mediante .gitignore y .dockerignore.
-
-## 4. Crear el servicio web en Render
-
-Para una prueba académica se puede utilizar el nivel gratuito de Render, teniendo en cuenta sus limitaciones. Para conservar archivos subidos en el servidor y ejecutar comandos desde Shell, se necesita un servicio compatible con las funciones de pago de Render. Esta guía describe el despliegue con esas capacidades habilitadas.
+## 3. Crear el servicio web en Render
 
 1. Ingresar a [Render Dashboard](https://dashboard.render.com/).
-2. Seleccionar New y luego Web Service.
-3. Conectar la cuenta de GitHub si todavía no está vinculada.
-4. Seleccionar el repositorio ErickCJS/project-topicos.
-5. Configurar el servicio con estos valores:
+2. Seleccionar `New` y luego `Web Service`.
+3. Conectar GitHub si todavía no está vinculado.
+4. Seleccionar el repositorio `ErickCJS/project-topicos`.
+5. Configurar el servicio con los siguientes valores:
 
 | Campo | Valor |
 |---|---|
-| Name | project-topicos-web (o un nombre disponible) |
-| Branch | main |
-| Language / Runtime | Docker |
-| Root Directory | Vacío, porque el Dockerfile está en la raíz |
-| Dockerfile Path | ./Dockerfile |
-| Docker Context | . (raíz del repositorio) |
-| Health Check Path | /up |
+| Name | `project-topicos-web` (o un nombre disponible) |
+| Branch | `main` |
+| Runtime / Language | `Docker` |
+| Root Directory | Dejar vacío |
+| Dockerfile Path | `./Dockerfile` |
+| Docker Context | `.` (raíz del repositorio), si el panel muestra este campo |
+| Health Check Path | `/up` |
 
-El repositorio ya contiene las instrucciones de construcción y arranque. No reemplazar el ENTRYPOINT ni establecer un comando de inicio diferente en Render: el script docker/entrypoint.sh es el encargado de iniciar la aplicación.
+El Dockerfile está en la raíz del repositorio, por lo que no se debe indicar una subcarpeta como directorio raíz.
 
-Render asigna el puerto HTTP al servicio. El contenedor utiliza PORT y tiene 10000 como valor de respaldo.
+No configurar un Build Command ni un Start Command personalizado. El Dockerfile y `docker/entrypoint.sh` ya contienen las instrucciones de construcción y arranque. Tampoco reemplazar el comando de Docker en Render.
 
-## 5. Configurar las variables de entorno
+Render utiliza `PORT=10000` de forma predeterminada. El script de inicio adapta la configuración de Apache al valor de `PORT`; por ello, normalmente no es necesario crear esta variable manualmente.
 
-En el servicio de Render, abrir Environment y agregar las siguientes variables.
+## 4. Configurar las variables de entorno
 
-### Aplicación
+Dentro del servicio de Render, abrir `Environment` y registrar las siguientes variables.
 
-| Variable | Valor |
-|---|---|
-| APP_NAME | SGRS JLO |
-| APP_ENV | production |
-| APP_KEY | Clave generada en el paso 3 |
-| APP_DEBUG | false |
-| APP_URL | URL HTTPS asignada al servicio en Render |
-| APP_LOCALE | es |
-| APP_FALLBACK_LOCALE | es |
-| LOG_CHANNEL | stderr |
-| LOG_LEVEL | warning |
-
-### Conexión MySQL
+### Configuración de Laravel
 
 | Variable | Valor |
 |---|---|
-| DB_CONNECTION | mysql |
-| DB_HOST | Host entregado por el proveedor |
-| DB_PORT | Puerto entregado por el proveedor, normalmente 3306 |
-| DB_DATABASE | Nombre de la base de datos |
-| DB_USERNAME | Usuario MySQL |
-| DB_PASSWORD | Contraseña MySQL |
-| DB_CHARSET | utf8mb4 |
-| DB_COLLATION | utf8mb4_unicode_ci |
+| `APP_NAME` | `SGRS JLO` |
+| `APP_ENV` | `production` |
+| `APP_KEY` | Clave generada en el paso 2 |
+| `APP_DEBUG` | `false` |
+| `APP_URL` | URL HTTPS asignada por Render |
+| `APP_LOCALE` | `es` |
+| `APP_FALLBACK_LOCALE` | `es` |
+| `LOG_CHANNEL` | `stderr` |
+| `LOG_LEVEL` | `warning` |
 
-Si el proveedor MySQL exige un certificado TLS, seguir sus instrucciones y configurar el certificado CA que corresponda. La configuración MySQL del proyecto contempla la variable MYSQL_ATTR_SSL_CA.
+### Conexión a MySQL
+
+| Variable | Valor |
+|---|---|
+| `DB_CONNECTION` | `mysql` |
+| `DB_HOST` | Host entregado por el proveedor |
+| `DB_PORT` | Puerto entregado por el proveedor |
+| `DB_DATABASE` | Nombre de la base de datos |
+| `DB_USERNAME` | Usuario MySQL |
+| `DB_PASSWORD` | Contraseña MySQL |
+| `DB_CHARSET` | `utf8mb4` |
+| `DB_COLLATION` | `utf8mb4_unicode_ci` |
+
+Si el proveedor exige TLS/SSL, configurar también `MYSQL_ATTR_SSL_CA` con la ruta del certificado CA disponible dentro del contenedor. No agregar esta variable cuando el proveedor no la requiera.
 
 ### Sesiones, caché y colas
 
-| Variable | Valor recomendado |
+| Variable | Valor |
 |---|---|
-| SESSION_DRIVER | database |
-| SESSION_LIFETIME | 120 |
-| CACHE_STORE | database |
-| QUEUE_CONNECTION | sync |
+| `SESSION_DRIVER` | `database` |
+| `SESSION_LIFETIME` | `120` |
+| `CACHE_STORE` | `database` |
+| `QUEUE_CONNECTION` | `sync` |
 
-La migración inicial del proyecto crea las tablas sessions, cache y jobs. Se recomienda sync para las colas mientras no exista un servicio worker separado que procese trabajos en segundo plano.
+Estas opciones utilizan la base de datos. Las migraciones del proyecto crean las tablas necesarias para sesiones, caché y colas. Se utiliza `sync` porque este despliegue no configura un proceso worker independiente.
 
-### Migraciones automáticas
+### Ejecución de migraciones
 
 | Variable | Valor |
 |---|---|
-| RUN_MIGRATIONS | true |
+| `RUN_MIGRATIONS` | `true` |
 
-El script docker/entrypoint.sh ejecuta php artisan migrate --force cuando RUN_MIGRATIONS=true. Dejar primero configurada y comprobada la conexión MySQL.
+Cuando esta variable está en `true`, el script de inicio ejecuta:
 
-Esta opción también se aplica cuando Render reinicia o vuelve a levantar el contenedor. Laravel no vuelve a ejecutar migraciones que ya figuran como aplicadas.
+```bash
+php artisan migrate --force
+```
 
-No activar APP_DEBUG=true en producción.
+Laravel aplica solamente las migraciones pendientes. La conexión MySQL debe estar configurada correctamente antes del primer despliegue.
 
-## 6. Configurar almacenamiento persistente para archivos
+No activar `APP_DEBUG=true` en producción y no guardar contraseñas ni claves dentro del repositorio.
 
-La aplicación guarda imágenes de perfiles, empleados, vehículos y marcas mediante el disco public de Laravel.
+## 5. Almacenamiento de imágenes y archivos
 
-Render utiliza un sistema de archivos efímero por defecto. Sin almacenamiento persistente, los archivos guardados localmente pueden perderse al reiniciar o desplegar una nueva versión.
+La aplicación guarda imágenes de vehículos, personal, marcas y usuarios en el disco público de Laravel, cuya ubicación física es:
 
-Para conservar las imágenes:
+```text
+/var/www/html/storage/app/public
+```
+
+Render utiliza un sistema de archivos efímero por defecto. Esto significa que los archivos guardados dentro del contenedor pueden perderse cuando el servicio se reinicia o se vuelve a desplegar.
+
+Para conservar las imágenes cargadas por los usuarios:
 
 1. Abrir el servicio web en Render.
-2. Entrar en Disks y seleccionar Add Disk.
-3. Configurar un disco persistente.
-4. Utilizar como Mount Path:
+2. Ingresar a la sección `Disks`.
+3. Seleccionar `Add Disk`.
+4. Configurar el disco persistente.
+5. Establecer exactamente esta ruta como `Mount Path`:
 
-~~~text
+```text
 /var/www/html/storage/app/public
-~~~
+```
 
-5. Guardar la configuración y comprobar que el nuevo despliegue quede activo.
+6. Guardar los cambios y esperar a que Render complete el nuevo despliegue.
 
-El proyecto crea el enlace public/storage durante el inicio del contenedor. El disco debe montarse en la ruta indicada para que las imágenes guardadas en el disco público permanezcan disponibles.
+El proyecto crea el enlace simbólico `public/storage` para que Laravel pueda mostrar los archivos guardados en el disco público. El script de inicio conserva ese enlace durante los reinicios.
 
-Los discos persistentes solo están disponibles para servicios de pago. Además, al adjuntar un disco, Render mantiene el servicio en una sola instancia y los despliegues pueden ocasionar una breve interrupción: no hay despliegue sin tiempo de inactividad mientras el disco esté conectado. No es posible escalar horizontalmente ese servicio con el disco adjunto.
+Los discos persistentes requieren un servicio de pago de Render. Los servicios Free no ofrecen discos persistentes y no conservan los archivos locales entre reinicios o despliegues. Para una demostración se puede utilizar el nivel gratuito, pero no debe considerarse almacenamiento permanente para fotografías o archivos reales.
 
-El nivel gratuito no ofrece discos persistentes. Por eso, si se despliega en Free, las imágenes y archivos guardados en el sistema de archivos local pueden perderse cuando Render reinicie o vuelva a desplegar el servicio. Para una instalación con archivos reales, utilizar un servicio de pago con disco persistente o configurar un almacenamiento de objetos externo.
+Al conectar un disco persistente, Render mantiene el servicio en una sola instancia y los despliegues pueden producir una breve interrupción. Revisar las [limitaciones de los discos persistentes](https://render.com/docs/disks) antes de habilitarlos.
 
-Como alternativa, el proyecto ya cuenta con una configuración de disco S3 en config/filesystems.php, que puede utilizarse si se implementa y configura un almacenamiento de objetos.
+## 6. Ejecutar el despliegue
 
-Configurar el almacenamiento persistente antes de comenzar a cargar archivos reales en producción.
+Antes de iniciar, verificar que:
 
-## 7. Ejecutar el primer despliegue
+- La base de datos MySQL esté creada y acepte conexiones remotas.
+- Todas las variables de entorno estén registradas.
+- `APP_KEY` tenga un valor válido.
+- `RUN_MIGRATIONS=true` esté configurado.
 
-1. Revisar que las variables de entorno estén completas.
-2. Confirmar que la base de datos permita conexiones desde Render.
-3. Seleccionar Create Web Service o Deploy Web Service.
-4. Esperar a que Render construya la imagen usando el Dockerfile.
-5. Revisar los registros del proceso en Logs y Events.
-6. Confirmar que el servicio quede en estado Live.
+Luego, seleccionar `Create Web Service` o `Deploy Web Service`.
 
-Durante la construcción, Docker:
+Render descargará el repositorio y construirá la imagen a partir del Dockerfile. En esa construcción, el proyecto:
 
-- Instala extensiones requeridas por Laravel y MySQL.
-- Instala dependencias PHP mediante Composer.
-- Instala dependencias frontend con npm ci.
-- Compila los estilos con npm run build.
-- Prepara los permisos y directorios de storage y bootstrap/cache.
+1. Instala las extensiones PHP necesarias para Laravel y MySQL.
+2. Instala las dependencias PHP de producción mediante Composer.
+3. Instala las dependencias frontend mediante `npm ci`.
+4. Compila los estilos con `npm run build`.
+5. Prepara los directorios y permisos de almacenamiento.
 
-Durante el inicio, docker/entrypoint.sh prepara el almacenamiento, genera la caché de configuración y ejecuta las migraciones cuando están habilitadas.
+Al iniciar el contenedor, `docker/entrypoint.sh` configura el puerto, prepara el almacenamiento, genera la caché de configuración y ejecuta las migraciones pendientes si `RUN_MIGRATIONS=true`. Finalmente, Apache atiende las solicitudes utilizando el directorio público de Laravel.
 
-## 8. Sincronizar el catálogo de permisos
+Revisar las secciones `Events` y `Logs` del servicio hasta que Render muestre el estado `Live`.
 
-Después de que la base de datos esté migrada y el servicio esté disponible, abrir la consola del servicio desde Render (Shell) y ejecutar:
+## 7. Preparar los permisos y crear el administrador
 
-> El Shell de Render no está disponible en los servicios web Free. Para seguir este paso desde Render, el servicio debe utilizar un plan compatible con Shell.
+Después del primer despliegue, se debe sincronizar el catálogo de permisos con las rutas administrativas.
 
-~~~bash
+Desde la opción `Shell` del servicio en Render, ejecutar:
+
+```bash
 php artisan permissions:sync-routes
-~~~
+```
 
-Este comando sincroniza los módulos, permisos y relaciones con las rutas administrativas definidas por el proyecto. Es necesario para que la gestión de permisos y la navegación funcionen correctamente.
-
-Si se agregan o modifican rutas o permisos en futuras versiones, volver a ejecutar este comando después del despliegue.
+Este comando registra los módulos, permisos y asociaciones de rutas utilizados por el panel administrativo.
 
 ### Crear la primera cuenta administradora
 
-No ejecutar php artisan db:seed en producción. El DatabaseSeeder del proyecto también llama a seeders de desarrollo y el seeder administrativo actual contiene credenciales predeterminadas conocidas.
+No ejecutar `php artisan db:seed` en producción. El `DatabaseSeeder` del repositorio también ejecuta seeders con datos de desarrollo y un usuario administrador de demostración. No se deben cargar esas cuentas ni esos registros en la base de datos real.
 
-Después de sincronizar permisos, crear la primera cuenta administradora con una contraseña nueva y privada. Desde la Shell de Render, iniciar Tinker:
+Para crear la cuenta institucional, abrir Tinker desde la Shell:
 
-~~~bash
+```bash
 php artisan tinker
-~~~
+```
 
-Dentro de Tinker, ejecutar el siguiente ejemplo reemplazando los datos de ejemplo por los datos institucionales autorizados:
+Dentro de Tinker, ejecutar el siguiente ejemplo y reemplazar todos los datos de muestra por los datos autorizados:
 
-~~~php
-$tipo = \App\Models\UserType::firstOrCreate(
+```php
+$tipo = \\App\\Models\\UserType::firstOrCreate(
     ['name' => 'Administrador'],
-    ['description' => 'Usuario con acceso administrativo total al sistema.']
+    ['description' => 'Usuario con acceso administrativo al sistema.']
 );
 
-\App\Models\User::create([
+\\App\\Models\\User::create([
     'name' => 'Nombre',
     'last_name' => 'Apellido',
     'dni' => '12345678',
     'email' => 'admin@dominio.gob.pe',
-    'password' => 'REEMPLAZAR_POR_UNA_CLAVE_SEGURA_Y_UNICA',
+    'password' => 'CAMBIAR_POR_UNA_CLAVE_SEGURA',
     'email_verified_at' => now(),
     'user_type_id' => $tipo->id,
     'is_admin' => true,
     'is_active' => true,
 ]);
-~~~
+```
 
-El modelo de usuario aplica el hash de la contraseña mediante su configuración de atributos. Utilizar un DNI que cumpla la validación del sistema y no esté registrado.
+El modelo de usuario aplica el hash de la contraseña automáticamente. El DNI debe ser válido y no estar registrado previamente. Utilizar una contraseña única y privada; no incluirla en este documento ni en el repositorio.
 
-No incluir la contraseña real en este documento, en el repositorio, en capturas públicas ni en comentarios de la actividad. Una vez creada la cuenta, ingresar y comprobar el acceso administrativo.
+La Shell de Render no está disponible en los servicios Free. Para ejecutar estos comandos se necesita un plan compatible con Shell o un entorno administrativo seguro que pueda conectarse a la base de datos de producción. No crear rutas web temporales para registrar al administrador.
 
-En un servicio Free no se dispone de Shell en el panel. En ese caso, se debe provisionar la cuenta usando una ejecución de Artisan desde un entorno seguro autorizado para conectarse a la base de datos de producción, o utilizar un plan compatible con Shell. Nunca habilitar una ruta web pública temporal para crear al administrador ni dejar credenciales de administración escritas en el código.
+## 8. Verificar la instalación
 
-## 9. Comprobaciones posteriores al despliegue
+Cuando el servicio esté en estado `Live`, abrir su URL HTTPS y comprobar:
 
-Abrir la URL HTTPS de Render y verificar:
+- La ruta `/up` responde correctamente.
+- La pantalla de inicio de sesión carga sin errores.
+- La cuenta administradora puede iniciar sesión.
+- El Dashboard y los módulos administrativos muestran su contenido.
+- Los formularios pueden consultar, registrar, editar y eliminar información según los permisos.
+- Las imágenes se pueden cargar y visualizar.
+- Los archivos continúan disponibles después de un reinicio, si se configuró el disco persistente.
+- No se muestran errores de depuración ni información sensible.
 
-- La ruta /up responde correctamente.
-- La página de inicio carga sin errores.
-- Es posible iniciar sesión con la cuenta administradora.
-- El Dashboard y los módulos administrativos cargan.
-- Las tablas y formularios muestran correctamente sus datos.
-- Las operaciones de consulta, registro y edición funcionan con la base de datos de producción.
-- Las imágenes de empleados, vehículos y marcas se pueden cargar y visualizar.
-- Los archivos cargados continúan disponibles después de un reinicio controlado del servicio.
-- El modo claro y el modo oscuro se muestran correctamente.
-- El servicio no expone mensajes de depuración ni credenciales.
+## 9. Publicar actualizaciones
 
-## 10. Actualizar la aplicación web
+Cuando se realicen cambios en el código:
 
-Cuando existan nuevos cambios aprobados en main:
+1. Confirmar que los cambios estén publicados en la rama `main` de GitHub.
+2. Verificar que el servicio de Render esté conectado a esa rama y tenga habilitado el despliegue automático. Si no, iniciar un despliegue manual.
+3. Revisar `Events` y `Logs` durante la construcción y el arranque.
+4. Si la actualización incluye migraciones, respaldar la base de datos antes del despliegue.
+5. Si se agregaron o modificaron rutas o permisos administrativos, volver a ejecutar `php artisan permissions:sync-routes`.
+6. Confirmar que el servicio vuelva al estado `Live`.
 
-1. Confirmar que los cambios estén publicados en GitHub.
-2. Verificar que Render esté conectado a main y tenga habilitado el despliegue automático, o iniciar un despliegue manual.
-3. Abrir Events y Logs para revisar la construcción y el inicio.
-4. Si la actualización incluye migraciones, respaldar la base de datos antes de desplegar.
-5. Confirmar que el despliegue finalice en estado Live.
-6. Ejecutar php artisan permissions:sync-routes desde Shell si se agregaron o cambiaron rutas o permisos.
+No cambiar `APP_KEY` durante una actualización normal.
 
-No cambiar APP_KEY durante una actualización normal.
-
-## 11. Solución de problemas frecuentes
+## 10. Problemas frecuentes
 
 | Problema | Qué revisar |
 |---|---|
-| Error de conexión a MySQL | DB_HOST, puerto, usuario, contraseña, permisos de red y TLS del proveedor |
-| Error 500 | Logs de Render, APP_ENV, APP_DEBUG=false, clave APP_KEY y conexión a base de datos |
-| Tabla no encontrada | Confirmar que RUN_MIGRATIONS=true y que php artisan migrate --force haya terminado sin errores |
-| No aparecen módulos o permisos | Ejecutar php artisan permissions:sync-routes |
-| Imágenes no cargan | Revisar el disco persistente, el Mount Path, el enlace public/storage y los permisos de storage |
-| Estilos o scripts desactualizados | Revisar el resultado de construcción Docker y ejecutar un nuevo despliegue para compilar los recursos |
-| La aplicación no responde | Comprobar que el servicio escuche en 0.0.0.0 y en el puerto PORT asignado por Render |
+| Render no detecta el servicio | Runtime Docker, ruta del Dockerfile y registros de construcción |
+| Error de conexión a MySQL | Host, puerto, nombre de la base de datos, usuario, contraseña y requisitos TLS/SSL |
+| Error HTTP 500 | `APP_KEY`, conexión MySQL y registros de Render |
+| Tabla no encontrada | Que `RUN_MIGRATIONS=true` y las migraciones hayan terminado correctamente |
+| Panel sin módulos o permisos | Ejecutar `php artisan permissions:sync-routes` |
+| Imágenes que no cargan | Disco persistente, ruta de montaje y enlace `public/storage` |
+| El servicio no inicia | Revisar `Events` y `Logs`, especialmente el puerto `PORT` y el inicio de Apache |
 
-## 12. Referencias
+## 11. Referencias
 
-- [Repositorio del proyecto](https://github.com/ErickCJS/project-topicos)
-- [Documentación de Render: Web Services](https://render.com/docs/web-services)
-- [Documentación de Render: Docker](https://render.com/docs/docker)
-- [Documentación de Render: variables de entorno](https://render.com/docs/configure-environment-variables)
-- [Documentación de Render: Persistent Disks](https://render.com/docs/disks)
-- [Documentación de Render: niveles gratuitos y sus limitaciones](https://render.com/docs/free)
-- [Documentación de Render: Shell y SSH](https://render.com/docs/ssh)
-- [Documentación de Laravel 12](https://laravel.com/docs/12.x)
-
----
-
-## Próxima documentación
-
-La guía de despliegue de la aplicación móvil Flutter queda pendiente de incorporar. Se documentará en una sección separada cuando se agregue ese proyecto y se confirme su repositorio, configuración de compilación y mecanismo de distribución.
+- [Repositorio SGRS JLO](https://github.com/ErickCJS/project-topicos)
+- [Render: Web Services](https://render.com/docs/web-services)
+- [Render: Docker](https://render.com/docs/docker)
+- [Render: variables de entorno](https://render.com/docs/configure-environment-variables)
+- [Render: discos persistentes](https://render.com/docs/disks)
+- [Render: servicios gratuitos y sus limitaciones](https://render.com/docs/free)
+- [Render: Shell y SSH](https://render.com/docs/ssh)
+- [Laravel 12](https://laravel.com/docs/12.x)
