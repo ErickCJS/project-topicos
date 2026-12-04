@@ -23,7 +23,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // que Laravel interprete la petición pública como HTTP.
         $middleware->trustProxies(at: '*');
 
-        $middleware->appendToGroup('web', App\\Http\\Middleware\\PreventAuthPageCaching::class);
+        $middleware->appendToGroup('web', App\Http\Middleware\PreventAuthPageCaching::class);
 
         $middleware->alias([
             'active.user' => App\Http\Middleware\EnsureActiveUser::class,
@@ -39,7 +39,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Si el formulario de acceso llega con una sesión/CSRF caducada,
         // volver a emitir el formulario en vez de mostrar la pantalla 419.
         $exceptions->render(function (
-            \\Illuminate\\Session\\TokenMismatchException $exception,
+            \Illuminate\Session\TokenMismatchException $exception,
             Request $request
         ) {
             if ($request->isMethod('POST') && $request->is('login')) {
